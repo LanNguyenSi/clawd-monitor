@@ -102,12 +102,16 @@ export function AgentSwitcher() {
       >
         {activeAgent ? (
           <>
-            <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeAgent.online ? 'bg-green-500' : 'bg-zinc-400 dark:bg-zinc-500'}`} />
+            <div
+              aria-hidden="true"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeAgent.online ? 'bg-green-500' : 'border border-zinc-500 dark:border-zinc-500'}`}
+            />
+            <span className="sr-only">{activeAgent.online ? 'online' : 'offline'}</span>
             <span className="truncate text-zinc-700 dark:text-zinc-300">{activeAgent.name}</span>
           </>
         ) : (
           <>
-            <div className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
+            <div aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
             <span className="text-zinc-500 dark:text-zinc-400">All agents</span>
             {onlineCount > 0 && <span className="text-zinc-500 dark:text-zinc-400 tabular-nums">({onlineCount})</span>}
           </>
@@ -123,7 +127,7 @@ export function AgentSwitcher() {
             onClick={() => select(null)}
             className={`w-full text-left flex items-center gap-2 px-3 py-2 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors ${!activeAgentId ? 'text-indigo-600 dark:text-indigo-300' : 'text-zinc-500 dark:text-zinc-400'}`}
           >
-            <div className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
+            <div aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
             All agents
           </button>
 
