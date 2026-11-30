@@ -104,7 +104,7 @@ export function AgentSwitcher() {
           <>
             <div
               aria-hidden="true"
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeAgent.online ? 'bg-green-500' : 'border border-zinc-400 dark:border-zinc-500'}`}
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeAgent.online ? 'bg-green-500' : 'border border-zinc-500 dark:border-zinc-500'}`}
             />
             <span className="sr-only">{activeAgent.online ? 'online' : 'offline'}</span>
             <span className="truncate text-zinc-700 dark:text-zinc-300">{activeAgent.name}</span>
