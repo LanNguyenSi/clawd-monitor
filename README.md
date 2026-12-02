@@ -1,6 +1,13 @@
 # clawd-monitor
 
-Monitoring dashboard for [OpenClaw](https://openclaw.ai) instances.
+A web dashboard for keeping an eye on your [OpenClaw](https://openclaw.ai)
+hosts from one place. An OpenClaw instance is a host running the OpenClaw
+Gateway together with its agent sessions, scheduled cron jobs, workspace
+memory files and, often, Docker containers. Without a dashboard you would log
+in to each host to check whether sessions are active, cron jobs ran, memory
+files were written and the machine has headroom. clawd-monitor shows all of
+that live for every host, so you can see at a glance which one needs
+attention.
 
 ![CI](https://github.com/LanNguyenSi/clawd-monitor/actions/workflows/ci.yml/badge.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)

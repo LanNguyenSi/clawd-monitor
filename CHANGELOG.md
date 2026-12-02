@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 
+- The README now opens by saying what an OpenClaw instance is and why to run the dashboard.
 - **The admin password rules in `docs/configuration.md` now state both bounds of a new password, and the 0.5.0 upgrade notes point at symbols instead of line numbers.** The "Admin password resolution" section said only that `POST /api/auth/change-password` refuses a new password over 72 UTF-8 bytes; it now states both rules the endpoint applies (at least 8 characters, HTTP 400, checked first, and at most 72 UTF-8 bytes, HTTP 400) and notes that neither bound is a login rule: `POST /api/auth` checks no password length, so an `ADMIN_PASSWORD` shorter than 8 characters still logs in. The 0.5.0 "Upgrade notes" cited `file:line` positions in source, docs and compose files that had since drifted; every citation now names a symbol, setting or section instead (for example `AGENT_WS_MAX_UNAUTHENTICATED_PER_KEY` in `src/lib/agent-ws-limits.ts`, `${DOMAIN:?}` in `docker-compose.traefik.yml`, the CSP in `src/middleware.ts`), each re-checked against the code.
 
 ### Fixed
