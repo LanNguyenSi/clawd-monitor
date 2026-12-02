@@ -14,9 +14,7 @@ attention.
 
 ## Overview
 
-clawd-monitor is a Next.js dashboard that shows live status for one or more
-OpenClaw hosts: sessions, memory files, cron jobs, and Docker containers.
-Each host runs the companion
+clawd-monitor is a Next.js app. Each host runs the companion
 [clawd-monitor-agent](https://github.com/LanNguyenSi/clawd-monitor-agent),
 which pushes a snapshot over WebSocket every 5 seconds; no inbound port is
 required on the agent host. A widget grid renders the latest snapshot per
