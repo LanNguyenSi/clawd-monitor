@@ -1,15 +1,20 @@
 # clawd-monitor
 
-Monitoring dashboard for [OpenClaw](https://openclaw.ai) instances.
+A web dashboard for keeping an eye on your [OpenClaw](https://openclaw.ai)
+hosts from one place. An OpenClaw instance is a host running the OpenClaw
+Gateway together with its agent sessions, scheduled cron jobs, workspace
+memory files and, often, Docker containers. Without a dashboard you would log
+in to each host to check whether sessions are active, cron jobs ran, memory
+files were written and the machine has headroom. clawd-monitor shows all of
+that live for every host, so you can see at a glance which one needs
+attention.
 
 ![CI](https://github.com/LanNguyenSi/clawd-monitor/actions/workflows/ci.yml/badge.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
 ## Overview
 
-clawd-monitor is a Next.js dashboard that shows live status for one or more
-OpenClaw hosts: sessions, memory files, cron jobs, and Docker containers.
-Each host runs the companion
+clawd-monitor is a Next.js app. Each host runs the companion
 [clawd-monitor-agent](https://github.com/LanNguyenSi/clawd-monitor-agent),
 which pushes a snapshot over WebSocket every 5 seconds; no inbound port is
 required on the agent host. A widget grid renders the latest snapshot per
