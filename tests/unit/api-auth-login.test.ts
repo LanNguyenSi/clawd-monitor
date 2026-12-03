@@ -427,3 +427,295 @@ describe('known-good clients while the limiter is saturated by a flood', () => {
     expect(await statusOf(login('correct-horse', { peer: '2001:db8:1:7::1' }))).toBe(200)
   })
 })
+
+describe('body size cap and lockout before the body is read', () => {
+  // A stream body needs `duplex: 'half'`, which NextRequest's init type does not list.
+  type NextInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]>
+  const CAP = 8 * 1024
+  const encoder = new TextEncoder()
+
+  // A request whose body is a stream that counts how many bytes were pulled from
+  // it (highWaterMark 0: nothing is produced before the reader asks for it).
+  function streamed(opts: {
+    chunks: Uint8Array[] | (() => Uint8Array | undefined)
+    contentLength?: number
+    peer?: string
+  }) {
+    const state = { pulled: 0, pulls: 0, cancelled: false }
+    let i = 0
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          state.pulls += 1
+          const chunk = typeof opts.chunks === 'function' ? opts.chunks() : opts.chunks[i++]
+          if (chunk === undefined) return controller.close()
+          state.pulled += chunk.byteLength
+          controller.enqueue(chunk)
+        },
+        cancel() {
+          state.cancelled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const headers: Record<string, string> = { [PEER_ADDR_HEADER]: opts.peer ?? '10.0.0.1' }
+    if (opts.contentLength !== undefined) headers['content-length'] = String(opts.contentLength)
+    const req = new NextRequest('http://localhost/api/auth', {
+      method: 'POST',
+      headers,
+      body: stream,
+      duplex: 'half',
+    } as NextInit)
+    return { req, state }
+  }
+
+  // Bytes of 'a', one per chunk, 4 x the cap in all: finite, so a reader that
+  // never stops at the cap ends with the stream instead of running on.
+  const oneByteChunks = () => {
+    let left = 4 * CAP
+    return () => (left-- > 0 ? encoder.encode('a') : undefined)
+  }
+  const json = (password: unknown) => encoder.encode(JSON.stringify({ password }))
+  async function lockOut(peer = '10.0.0.1') {
+    for (let i = 0; i < 5; i++) expect(await statusOf(login('wrong', { peer }))).toBe(401)
+  }
+  async function stillHasFiveAttempts() {
+    for (let i = 0; i < 5; i++) expect(await statusOf(login('wrong'))).toBe(401)
+    expect(await statusOf(login('wrong'))).toBe(429)
+  }
+
+  describe('declared Content-Length over the cap', () => {
+    it('is 413 and the body stream is never read', async () => {
+      const { req, state } = streamed({ chunks: [json('correct-horse')], contentLength: CAP + 1 })
+      const res = await POST(req)
+      expect(res.status).toBe(413)
+      expect(await res.json()).toEqual({ error: 'Request body too large' })
+      expect(state.pulls).toBe(0)
+      expect(state.pulled).toBe(0)
+    })
+
+    it('uses up no attempt', async () => {
+      for (let i = 0; i < 8; i++) {
+        const { req } = streamed({ chunks: [json('wrong')], contentLength: CAP + 1 })
+        expect((await POST(req)).status).toBe(413)
+      }
+      await stillHasFiveAttempts()
+    })
+
+    it('a Content-Length of exactly the cap is read', async () => {
+      const { req, state } = streamed({ chunks: [json('correct-horse')], contentLength: CAP })
+      expect((await POST(req)).status).toBe(200)
+      expect(state.pulls).toBeGreaterThan(0)
+    })
+
+    it('a Content-Length that is not a number is ignored and the stream counter decides', async () => {
+      const { req, state } = streamed({ chunks: oneByteChunks(), contentLength: undefined })
+      req.headers.set('content-length', 'many')
+      expect((await POST(req)).status).toBe(413)
+      expect(state.pulled).toBe(CAP + 1)
+    })
+  })
+
+  describe('chunked body over the cap, no Content-Length', () => {
+    it('is 413 and at most cap + 1 bytes are read before the stream is cancelled', async () => {
+      const { req, state } = streamed({ chunks: oneByteChunks() })
+      const res = await POST(req)
+      expect(res.status).toBe(413)
+      expect(state.pulled).toBe(CAP + 1)
+      expect(state.cancelled).toBe(true)
+    })
+
+    it('with larger chunks the read stops at the chunk that crosses the cap', async () => {
+      const chunk = new Uint8Array(3000).fill(97)
+      let left = 20
+      const { req, state } = streamed({ chunks: () => (left-- > 0 ? chunk : undefined) })
+      expect((await POST(req)).status).toBe(413)
+      // 3 chunks = 9000 bytes cross the cap of 8192; a fourth is never pulled
+      expect(state.pulled).toBe(9000)
+    })
+
+    it('uses up no attempt', async () => {
+      for (let i = 0; i < 8; i++) {
+        const { req } = streamed({ chunks: oneByteChunks() })
+        expect((await POST(req)).status).toBe(413)
+      }
+      await stillHasFiveAttempts()
+    })
+  })
+
+  describe('under or at the cap', () => {
+    it('a body of exactly the cap that is valid JSON works', async () => {
+      vi.stubEnv('ADMIN_PASSWORD', 'p'.repeat(CAP - '{"password":""}'.length))
+      const body = JSON.stringify({ password: 'p'.repeat(CAP - '{"password":""}'.length) })
+      expect(Buffer.byteLength(body)).toBe(CAP)
+      expect(await statusOf(login(undefined, { body }))).toBe(200)
+    })
+
+    it('one byte over the cap is 413 even for valid JSON', async () => {
+      const body = JSON.stringify({ password: 'p'.repeat(CAP - '{"password":""}'.length + 1) })
+      expect(Buffer.byteLength(body)).toBe(CAP + 1)
+      expect(await statusOf(login(undefined, { body }))).toBe(413)
+    })
+
+    it('a chunked body under the cap is joined and parsed', async () => {
+      const text = JSON.stringify({ password: 'correct-horse' })
+      const mid = 7
+      const { req } = streamed({ chunks: [encoder.encode(text.slice(0, mid)), encoder.encode(text.slice(mid))] })
+      expect((await POST(req)).status).toBe(200)
+    })
+
+    it('a multi-byte password is counted in bytes, not characters', async () => {
+      const body = JSON.stringify({ password: 'ü'.repeat(CAP / 2) })
+      expect(await statusOf(login(undefined, { body }))).toBe(413)
+    })
+
+    it('text that is not JSON is 400 "Invalid JSON", no attempt used', async () => {
+      for (let i = 0; i < 8; i++) {
+        const res = await POST(login(undefined, { body: '{not json' }))
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Invalid JSON' })
+      }
+      await stillHasFiveAttempts()
+    })
+
+    it('a body without bytes is invalid JSON (400), no attempt used', async () => {
+      const req = new NextRequest('http://localhost/api/auth', { method: 'POST', headers: { [PEER_ADDR_HEADER]: '10.0.0.1' } })
+      const res = await POST(req)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: 'Invalid JSON' })
+      await stillHasFiveAttempts()
+    })
+
+    it('a body stream that fails is 400, no attempt used', async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error('client went away'))
+        },
+      })
+      const req = new NextRequest('http://localhost/api/auth', {
+        method: 'POST',
+        headers: { [PEER_ADDR_HEADER]: '10.0.0.1' },
+        body: stream,
+        duplex: 'half',
+      } as NextInit)
+      const res = await POST(req)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toEqual({ error: 'Invalid JSON' })
+      await stillHasFiveAttempts()
+    })
+  })
+
+  describe('the password field', () => {
+    it.each([
+      ['a number', 12345],
+      ['a boolean', true],
+      ['an object', { a: 1 }],
+      ['an array', ['correct-horse']],
+    ])('%s is 400 and uses up no attempt', async (_name, value) => {
+      for (let i = 0; i < 8; i++) {
+        const res = await POST(login(value))
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Password must be a string' })
+      }
+      await stillHasFiveAttempts()
+    })
+
+    it.each([
+      ['null', 'null'],
+      ['an array', '["correct-horse"]'],
+      ['a string', '"correct-horse"'],
+      ['a number', '5'],
+      ['an object without password', '{"pw":"correct-horse"}'],
+      ['an object with a null password', '{"password":null}'],
+    ])('a JSON body that is %s is 400 "Password required", no attempt used', async (_name, body) => {
+      for (let i = 0; i < 8; i++) {
+        const res = await POST(login(undefined, { body }))
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Password required' })
+      }
+      await stillHasFiveAttempts()
+    })
+
+    it('a string password that is wrong is still 401 and counted', async () => {
+      expect(await statusOf(login('wrong'))).toBe(401)
+    })
+  })
+
+  describe('a locked-out client is refused before the body is read', () => {
+    it('429 with Retry-After and the body stream is never read, whatever its size', async () => {
+      await lockOut()
+      for (const contentLength of [undefined, 10, CAP, CAP + 1, 50 * 1024 * 1024]) {
+        const { req, state } = streamed({ chunks: oneByteChunks(), contentLength })
+        const res = await POST(req)
+        expect(res.status).toBe(429)
+        expect(res.headers.get('Retry-After')).toBe(String(WINDOW_MS / 1000))
+        expect(state.pulls).toBe(0)
+      }
+    })
+
+    it('still answers 429 when the body is not JSON or has no password', async () => {
+      await lockOut()
+      expect(await statusOf(login(undefined, { body: '{not json' }))).toBe(429)
+      expect(await statusOf(login(''))).toBe(429)
+      expect(await statusOf(login(12345))).toBe(429)
+    })
+
+    it('a lockout does not hide behind a password store that cannot be read (500)', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      await lockOut()
+      storeMock.mockImplementation(() => {
+        throw new Error('boom')
+      })
+      expect(await statusOf(login('wrong'))).toBe(429)
+    })
+
+    it('another client is still read normally', async () => {
+      await lockOut('10.0.0.1')
+      const { req, state } = streamed({ chunks: [json('correct-horse')], peer: '10.0.0.2' })
+      expect((await POST(req)).status).toBe(200)
+      expect(state.pulls).toBeGreaterThan(0)
+    })
+
+    it('a client that is not locked out has its oversized body refused with 413, not 429', async () => {
+      await POST(login('wrong'))
+      const { req } = streamed({ chunks: oneByteChunks() })
+      expect((await POST(req)).status).toBe(413)
+    })
+
+    it('after the window the client is read again', async () => {
+      await lockOut()
+      vi.advanceTimersByTime(WINDOW_MS)
+      const { req, state } = streamed({ chunks: [json('correct-horse')] })
+      expect((await POST(req)).status).toBe(200)
+      expect(state.pulls).toBeGreaterThan(0)
+    })
+
+    it('413 and 400 answers for a client with one attempt left do not count, the check itself uses none', async () => {
+      // four failures: still one attempt left, so the read-only check lets it through
+      for (let i = 0; i < 4; i++) expect(await statusOf(login('wrong'))).toBe(401)
+      for (let i = 0; i < 4; i++) {
+        const { req } = streamed({ chunks: oneByteChunks() })
+        expect((await POST(req)).status).toBe(413)
+        expect(await statusOf(login(undefined, { body: '{not json' }))).toBe(400)
+      }
+      expect(await statusOf(login('wrong'))).toBe(401) // the one attempt left
+      expect(await statusOf(login('wrong'))).toBe(429)
+    })
+  })
+
+  describe('the 500 paths with a lock', () => {
+    it('production without a configured password: a locked-out client gets 429, not 500', async () => {
+      await lockOut()
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.stubEnv('ADMIN_PASSWORD', '')
+      expect(await statusOf(login('wrong'))).toBe(429)
+    })
+
+    it('production without a configured password: a client that is not locked out still gets 500', async () => {
+      await lockOut('10.0.0.1')
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.stubEnv('ADMIN_PASSWORD', '')
+      expect(await statusOf(login('wrong', { peer: '10.0.0.2' }))).toBe(500)
+    })
+  })
+})

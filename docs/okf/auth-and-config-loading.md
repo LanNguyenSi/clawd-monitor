@@ -167,10 +167,10 @@ removes the file; removing `password.json` restores the env password, removing
 `safeEqual`, a constant-time comparison of SHA-256 digests,
 `src/lib/secure-compare.ts:9-11#"timingSafeEqual(da, db)"`), then, with nothing
 configured, a 500 in production or the dev default `admin`
-(`src/app/api/auth/route.ts:41-57#"safeEqual(candidate, 'admin')"`).
+(`src/app/api/auth/route.ts:58-74#"safeEqual(candidate, 'admin')"`).
 Once a password was changed in the UI, the environment passwords are no
-longer consulted. The source is chosen before the login limiter below is
-asked, so a 500 for a broken store or a missing password does not use up an
+longer consulted. The source is chosen before the limiter below counts the
+attempt (`acquire`), so a 500 for a broken store or a missing password does not use up an
 attempt.
 
 `POST /api/auth/change-password` requires a valid session, a new password
@@ -194,13 +194,21 @@ instance, described below. It stores a bcrypt hash with cost 12
 
 ## Login rate limit
 
-After the 400 checks and the choice of password source, the login route asks
+The login route first asks the read-only `loginRateLimiter.check(key, parent)`,
+which counts nothing: a client that is already locked out gets 429 before its
+body is read (`src/app/api/auth/route.ts:25#"loginRateLimiter.check"`).
+Everyone else has the body read with a cap of 8 KiB (413 over it, 400 for a body
+that is not JSON or a password that is missing or not a string), and after those
+checks and the choice of password source the route asks
 `loginRateLimiter.acquire(key, parent)`; when it refuses, the route answers 429
 with `Retry-After` and never calls the password check
-(`src/app/api/auth/route.ts:63-68#"status: 429"`). A correct password resets
+(`src/app/api/auth/route.ts:78#"loginRateLimiter.acquire"`; the 429 itself is
+built in `src/app/api/auth/route.ts:14-19#"status: 429"`). A client the table
+cannot track during a flood is decided only by `acquire`, so its body is read
+first. A correct password resets
 the client's keys and records them as known good (next paragraphs)
-(`src/app/api/auth/route.ts:73#"loginRateLimiter.reset"`,
-`src/app/api/auth/route.ts:75#"loginRateLimiter.recordSuccess"`).
+(`src/app/api/auth/route.ts:84#"loginRateLimiter.reset"`,
+`src/app/api/auth/route.ts:86#"loginRateLimiter.recordSuccess"`).
 The change-password route does the same admission with a second limiter instance,
 `passwordChangeRateLimiter`, so the two key spaces do not share counts
 (`src/app/api/auth/change-password/route.ts:74#"passwordChangeRateLimiter.acquire"`);
@@ -218,7 +226,7 @@ not tracked and is not let in for free either: it gets a token from
 of one attempt per second, otherwise 429 with `Retry-After: 1`
 (`src/lib/login-rate-limit.ts:2-12#"OVERFLOW_BURST"`,
 `src/lib/login-rate-limit.ts:114-144#"takeUntrackedToken(key, parent, t)"`,
-`src/lib/login-rate-limit.ts:229-241#"takeOverflowToken(t: number)"`).
+`src/lib/login-rate-limit.ts:256-268#"takeOverflowToken(t: number)"`).
 
 A flood that locks every entry would leave the real admin competing for that one
 token, so the limiter keeps a separate known-good set, not part of the table and
@@ -227,13 +235,13 @@ is its only writer and runs only after the password was verified: it records the
 key and, for IPv6, the /48 parent. The set holds at most 64 keys (least recently
 successful dropped first) and forgets a key 14 days after its last success
 (`src/lib/login-rate-limit.ts:13-20#"KNOWN_GOOD_GLOBAL_REFILL_MS"`,
-`src/lib/login-rate-limit.ts:156-166#"recordSuccess(key: string"`,
-`src/lib/login-rate-limit.ts:176-187#"knownKeyFor"`). It matters only for a
+`src/lib/login-rate-limit.ts:183-193#"recordSuccess(key: string"`,
+`src/lib/login-rate-limit.ts:203-214#"knownKeyFor"`). It matters only for a
 request that cannot be tracked: if its key (first) or its parent is known good,
 it uses a reserved bucket instead of the shared one, with one attempt per 10 s
 per known key (the key that matched, so the most specific) and one per 2 s across all
 known keys; a refusal charges neither
-(`src/lib/login-rate-limit.ts:198-207#"takeReservedToken(knownKey: string"`).
+(`src/lib/login-rate-limit.ts:225-234#"takeReservedToken(knownKey: string"`).
 A known key that is tracked normally behaves like any other: its own lockout
 still applies, and a known parent never lifts a locked /64. The constants are
 exported and injected through the constructor, not settings. Not helped: a first
@@ -269,7 +277,7 @@ which wins over `.env` and `.env.runtime`.
 ## Session JWT and cookie
 
 - The token is a JWT with `sub: 'admin'`
-  (`src/app/api/auth/route.ts:77#"generateToken({ sub: 'admin' })"`), signed
+  (`src/app/api/auth/route.ts:88#"generateToken({ sub: 'admin' })"`), signed
   with `JWT_SECRET` and valid for 24 hours
   (`src/lib/auth.ts:52-53#"expiresIn: JWT_EXPIRES"`).
 - The secret is read on first use and cached for the life of the process
@@ -285,9 +293,9 @@ which wins over `.env` and `.env.runtime`.
   (`src/lib/auth.ts:37-39#"return _jwtSecret"`).
 - Login sets the cookie `token`: `httpOnly`, `secure` only when
   `NODE_ENV=production`, `sameSite: 'lax'`, `maxAge` 24 hours, `path: '/'`
-  (`src/app/api/auth/route.ts:85#"path: '/'"`). `DELETE /api/auth`
+  (`src/app/api/auth/route.ts:96#"path: '/'"`). `DELETE /api/auth`
   overwrites it with `maxAge: 0`
-  (`src/app/api/auth/route.ts:97#"maxAge: 0"`).
+  (`src/app/api/auth/route.ts:108#"maxAge: 0"`).
 - `extractToken()` takes an `Authorization: Bearer` header first, then the
   cookie (`src/lib/auth.ts:64-73#"if (cookie) return cookie.value"`).
 
@@ -296,10 +304,10 @@ nonce and does no authentication. Every API route handler gates on
 `isAuthenticated()` itself, except `GET /api/health`, which returns agent
 counts without a session (`src/app/api/health/route.ts:6-7#"registry.getAll()"`),
 and the `/api/auth` handlers: `GET` only reports whether the request is
-authenticated (`src/app/api/auth/route.ts:9-10#"isAuthenticated(req)"`),
+authenticated (`src/app/api/auth/route.ts:10-11#"isAuthenticated(req)"`),
 `POST` logs in
-(`src/app/api/auth/route.ts:13#"export async function POST"`), and `DELETE`
-clears the cookie (`src/app/api/auth/route.ts:91#"export async function DELETE"`).
+(`src/app/api/auth/route.ts:21#"export async function POST"`), and `DELETE`
+clears the cookie (`src/app/api/auth/route.ts:102#"export async function DELETE"`).
 The dashboard page calls `GET /api/auth` from the browser and redirects to
 `/login` when the response is not OK
 (`src/app/dashboard/page.tsx:36-38#"router.replace('/login')"`) or reports

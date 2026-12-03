@@ -148,6 +148,7 @@ const ALLOWED_ROUTE_IMPORTS: Record<string, string> = {
   'next/server': 'request and response types',
   '@/lib/auth': 'session check',
   '@/lib/client-ip': 'client address for the login rate limit (string parsing only)',
+  '@/lib/capped-json': 'size-capped JSON body read (no I/O beyond the request stream)',
   '@/lib/login-rate-limit': 'in-memory limiter for failed logins',
   '@/lib/secure-compare': 'constant-time comparison of the plain admin password',
   '@/lib/gateway': 'the gateway helpers (the only way to a gateway)',
