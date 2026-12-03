@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-03T07:35:38Z, Re-stamp after the login body cap (#191) and the agent identity bounds (#192); claims re-verified in their reviews.
 - 2026-12-02T07:05:59Z, re-stamp of `auth-and-config-loading.md` after the minimatch 11.0.10 lockfile and override bump (GHSA-cf2h-pxjq-68xw): only the `package.json` override value changed; the cited `start` script (`package.json:7-9`) is unchanged.
 - 2026-11-30T13:28:17Z, re-stamp after source changes (claims re-verified in the task reviews)
 - 2026-11-28T13:14:42Z, re-stamp of `agent-registry-lifecycle.md` after #183 (`src/lib/agent-ws-limits.ts`: `startAgentHeartbeat` lost its `intervalMs` parameter, the one shared timer now always runs at `AGENT_WS_PING_INTERVAL_MS`; the JSDoc shrank and grew by the same number of lines, so no line moved). Re-verified the heartbeat paragraph against HEAD: the 30 s ping, the terminate of a socket that did not answer the previous ping, and the one timer started by the first server and cleared when the last closes all hold; the `startAgentHeartbeat` citation (line 183) and the other `agent-ws-limits.ts` citations still resolve at the same lines. No claim false, no citation moved.
