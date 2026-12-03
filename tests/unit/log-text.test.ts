@@ -3,8 +3,10 @@
  *
  * The rendering of client-supplied text in server log lines: every character
  * that could forge a line or hide text in a terminal comes out as a visible
- * escape, and an over-long value is cut. Each character class gets its own case
- * because the classes are what the `auth` schema refuses as well.
+ * escape, the two characters that delimit a quoted value are escaped so the
+ * rendering can be read back unambiguously, and an over-long value is cut. Each
+ * character class gets its own case; the control, format and separator classes
+ * are the ones the `auth` schema refuses as well, the delimiter pair is not.
  */
 
 import { describe, it, expect } from 'vitest'
@@ -25,9 +27,24 @@ const UNSAFE: ReadonlyArray<readonly [string, string, string]> = [
   ['left-to-right isolate (Cf)', '\u2066', '\\u2066'],
   ['word joiner (Cf)', '\u2060', '\\u2060'],
   ['byte order mark (Cf)', '\ufeff', '\\ufeff'],
-  ['musical onset (Cf, outside the BMP)', '\u{1d173}', '\\u1d173'],
+  ['musical onset (Cf, outside the BMP)', '\u{1d173}', '\\u{1d173}'],
   ['line separator', '\u2028', '\\u2028'],
   ['paragraph separator', '\u2029', '\\u2029'],
+]
+
+/** Every quote of a rendered line that no backslash escapes. */
+const UNESCAPED_QUOTE = /(?<!\\)"/g
+
+/**
+ * The two characters that delimit a quoted value in a log line. They are not
+ * unsafe in the sense `containsUnsafeText` means (no schema rule refuses them:
+ * `agentId` and `name` may contain a backslash or a quote), but `logSafe()`
+ * escapes them so the quotes a log site adds around a value stay the server's,
+ * and so that a rendered escape can be read back unambiguously.
+ */
+const DELIMITERS: ReadonlyArray<readonly [string, string, string]> = [
+  ['backslash', '\\', '\\\\'],
+  ['double quote', '"', '\\"'],
 ]
 
 /** Ordinary text, including what a legitimate agent identity contains. */
@@ -70,6 +87,62 @@ describe('logSafe: safe text', () => {
       expect(containsUnsafeText(value)).toBe(false)
     })
   }
+})
+
+describe('logSafe: the characters that delimit a quoted log value', () => {
+  for (const [label, raw, escaped] of DELIMITERS) {
+    it(`renders ${label} as ${escaped}`, () => {
+      expect(logSafe(`a${raw}b`)).toBe(`a${escaped}b`)
+    })
+
+    // The schema field bounds must not follow the rendering rule here: an
+    // agentId with a backslash or a quote is inconvenient, not a forgery risk.
+    it(`still does not flag ${label} as unsafe`, () => {
+      expect(containsUnsafeText(`a${raw}b`)).toBe(false)
+    })
+  }
+
+  it('keeps a value quoted in a log line one value: a quote cannot close the delimiter', () => {
+    const name = '"; agent-2 connected'
+    const line = `[agent-ws] Agent connected: "${logSafe(name)}"`
+    expect(line).toBe('[agent-ws] Agent connected: "\\"; agent-2 connected"')
+    // Exactly the two quotes the log site added are left unescaped.
+    expect(line.match(UNESCAPED_QUOTE)).toHaveLength(2)
+  })
+
+  it('renders a backslash before a control character so the control keeps its own escape', () => {
+    expect(logSafe('\\\u0007')).toBe('\\\\\\u0007')
+  })
+})
+
+describe('logSafe: the rendering is unambiguous', () => {
+  // One pass over one class: the backslash the escape adds is never escaped
+  // again, and an input that already spells an escape comes back differently,
+  // so a reader can tell the two apart.
+  it('renders a literal \\u0007 text differently from a real BEL', () => {
+    expect(logSafe('\\u0007')).toBe('\\\\u0007')
+    expect(logSafe('\u0007')).toBe('\\u0007')
+    expect(logSafe('\\u0007')).not.toBe(logSafe('\u0007'))
+  })
+
+  it('renders a literal backslash-u-braces text differently from a real astral code point', () => {
+    expect(logSafe('\\u{1d173}')).toBe('\\\\u{1d173}')
+    expect(logSafe('\u{1d173}')).toBe('\\u{1d173}')
+  })
+
+  it('escapes a backslash that the escape of another character would sit next to', () => {
+    expect(logSafe('\u0007\\')).toBe('\\u0007\\\\')
+  })
+
+  it('leaves no control character or unescaped quote of any class in its own output', () => {
+    const rendered = logSafe([...UNSAFE.map(([, raw]) => raw), ...DELIMITERS.map(([, raw]) => raw)].join('x'))
+    expect(containsUnsafeText(rendered)).toBe(false)
+    // Every quote left is preceded by the backslash that escapes it.
+    expect(rendered.match(UNESCAPED_QUOTE)).toBeNull()
+    expect(rendered).toBe(
+      [...UNSAFE.map(([, , escaped]) => escaped), ...DELIMITERS.map(([, , escaped]) => escaped)].join('x'),
+    )
+  })
 })
 
 describe('logSafe: length bound', () => {

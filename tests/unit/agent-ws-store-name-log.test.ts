@@ -113,10 +113,13 @@ describe('a stored token name that predates the field bounds', () => {
     await handshake()
 
     const line = siteLine('is bound to another agentId')
-    expect(line).toContain('ops\\u000a[agent-ws] Agent connected: "trusted" (\\u001b[31mok\\u001b[0m)\\u202e')
+    expect(line).toContain('ops\\u000a[agent-ws] Agent connected: \\"trusted\\" (\\u001b[31mok\\u001b[0m)\\u202e')
     expect(line).not.toContain('\n')
     expect(line).not.toContain('\u001b')
     expect(line).not.toContain('\u202e')
+    // The quotes of the stored name are escaped too: the two left unescaped are
+    // the delimiters this log site adds around the value.
+    expect(line.match(/(?<!\\)"/g)).toHaveLength(2)
   })
 
   it('is rendered escaped, on one line, by the "Could not bind token" warning', async () => {
