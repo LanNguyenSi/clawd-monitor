@@ -14,8 +14,8 @@ interface Props {
  * a larger body reaches the route cut off. Reading the value back out of the
  * buffer and forwarding it would send the gateway something other than what the
  * client sent, so a declared `Content-Length` over this cap is refused outright,
- * and a body that came in cut (chunked, so no length to check) does not parse
- * and is refused too.
+ * and a body that came in cut (chunked, so no length to check) is refused too:
+ * a cut object, array or string does not parse.
  */
 const PROXY_BODY_MAX_BYTES = 64 * 1024
 

@@ -240,11 +240,11 @@ KiB, and Next logs a warning line per such request; the dashboard sends small
 JSON only. The `/api/proxy/[...path]` catch-all, which forwards a body to the
 gateway, does not forward a body it cannot vouch for: for a method other than
 `GET` or `HEAD`, a declared `Content-Length` over the same 64 KiB is answered
-`413 Request body too large` before the body is read, and a body that arrived
-shorter than it claimed (a chunked one cut off at 64 KiB has no length to
-declare) or is otherwise not valid JSON is answered `400 Invalid JSON` instead
-of being forwarded cut. An empty body is still no body, and a valid JSON body is
-forwarded as before.
+`413 Request body too large` before the body is read, and a chunked body that
+Next cut off (at the last chunk at or below 64 KiB; a cut object, array or
+string does not parse), or any other body that is not valid JSON, is answered
+`400 Invalid JSON` instead of being forwarded. An empty body is still no body,
+and a valid JSON body is forwarded as before.
 
 The current-password check of `POST /api/auth/change-password` (needs a
 session) is limited the same way, in a separate set of counters: wrong current

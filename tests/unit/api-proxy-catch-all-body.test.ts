@@ -131,7 +131,7 @@ describe('a body that is not JSON is refused, not forwarded', () => {
   it.each([
     ['plain text', 'hello'],
     ['a JSON body cut off mid-value', '{"a": 1'],
-    ['a body cut off at the cap (a chunked 100 KiB array loses its tail)', `[${'1,'.repeat(200)}2`],
+    ['a short stand-in for a chunked 100 KiB array cut at the cap', `[${'1,'.repeat(200)}2`],
     ['whitespace only', '   '],
   ])('%s is 400 with no gateway call', async (_label, body) => {
     const res = await call({ body })
@@ -156,6 +156,19 @@ describe('a body that is not JSON is refused, not forwarded', () => {
   it('a declared length that is not a number is ignored, so the body decides', async () => {
     const res = await call({ body: 'hello', contentLength: 'many' })
     expect(res.status).toBe(400)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('a body that cannot be read at all is refused, not forwarded', () => {
+  it('a POST whose body stream errors on read is 400 with no gateway call', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) { c.error(new Error('aborted')) },
+    })
+    const res = await call({ body: stream })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Could not read the request body' })
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
