@@ -36,7 +36,21 @@ Agent → server:
 }
 ```
 
-- `token`, `agentId`, `name` are required and non-empty; `version` is required.
+- `token` is required and non-empty. `agentId` and `name` are 1 to 128
+  characters and `version` is 1 to 64. None of the three may contain a control
+  or format character (the C0 controls such as a line feed, a carriage return or
+  an escape, DEL, the C1 controls, the bidi controls such as U+202E and U+2066,
+  the zero-width marks such as U+200B) or the separators U+2028 and U+2029.
+  `agentId` and `version` may contain no whitespace at all; `name` may contain
+  spaces and letters of any script (`My OpenClaw Host` is a valid `name`). An
+  `auth` message with a field outside these bounds is answered like any other
+  message that fails validation, with `Invalid message format` (see
+  [Errors](#errors)), and the value is not written to the server log. Fix the
+  `agentId` or `name` in the agent's configuration. A persisted token stays
+  bound to the `agentId` it first connected with, so an agent whose `agentId`
+  had to change needs a new token (revoke the old one). The bounds exist because
+  these values are shown in the dashboard and written to the server log, so a
+  stray newline or terminal escape in a host name would corrupt both.
 - `gatewayUrl` and `gatewayToken` are optional. The server accepts any
   `gatewayUrl` here; it fetches it (for the Log Tail widget) only when it is
   `https`, its host and port are in the server's `ALLOWED_GATEWAY_HOSTS` (an
