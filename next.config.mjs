@@ -19,6 +19,14 @@ export function buildSecurityHeaders() {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Note: custom server (server.ts) handles WebSocket upgrades — no standalone output
+  experimental: {
+    // Next copies every request body into a buffer for the middleware, up to
+    // this many bytes (default 10 MiB), before any route sees it, so an
+    // unauthenticated POST costs memory in proportion to its body. The
+    // dashboard sends small JSON only; a body over this size reaches the
+    // route cut off at this size. POST /api/auth reads 8 KiB at most.
+    middlewareClientMaxBodySize: '64kb',
+  },
   async headers() {
     return [{ source: '/:path*', headers: buildSecurityHeaders() }]
   },

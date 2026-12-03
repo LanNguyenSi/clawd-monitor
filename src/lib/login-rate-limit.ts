@@ -143,6 +143,33 @@ export class LoginRateLimiter {
     return { allowed: true }
   }
 
+  /**
+   * Whether `key` or `parent` is locked out right now, without counting an
+   * attempt and without changing any state (no slot is created, an expired
+   * entry is left for `acquire` to drop). A locked-out client gets the same
+   * refusal and the same `retryAfterSeconds` it would get from `acquire`, so
+   * a caller can turn it away before it spends work on the request, for
+   * example before reading a body. It only answers for the key and parent
+   * locks: a client the table cannot track while it is saturated is allowed
+   * here and decided by `acquire`, because that decision takes a token from
+   * the shared overflow bucket.
+   */
+  check(key: string, parent?: string): LoginGate {
+    const t = this.now()
+    const slots = [{ key, max: this.max }]
+    if (parent !== undefined) slots.push({ key: parent, max: this.parentMax })
+    let wait = 0
+    for (const s of slots) {
+      const entry = this.entries.get(s.key)
+      if (!entry || t - entry.windowStart >= this.windowMs) continue
+      if (entry.attempts >= s.max) {
+        const remainingMs = entry.windowStart + this.windowMs - t
+        wait = Math.max(wait, Math.max(1, Math.ceil(remainingMs / 1000)))
+      }
+    }
+    return wait > 0 ? { allowed: false, retryAfterSeconds: wait } : { allowed: true }
+  }
+
   /** Forget `key` and `parent` (a successful login). */
   reset(key: string, parent?: string): void {
     this.entries.delete(key)
