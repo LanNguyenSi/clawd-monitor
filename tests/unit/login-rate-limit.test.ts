@@ -801,3 +801,119 @@ describe('defaults', () => {
     expect(l.acquire('a').allowed).toBe(true)
   })
 })
+
+describe('check (read-only)', () => {
+  const hit = (l: LoginRateLimiter, key: string, n = 1, parent?: string) => {
+    for (let i = 0; i < n; i++) l.acquire(key, parent)
+  }
+  // How many more attempts `acquire` admits for this key; consumes them.
+  const remaining = (l: LoginRateLimiter, key: string, parent?: string) => {
+    let n = 0
+    while (l.acquire(key, parent).allowed) n++
+    return n
+  }
+
+  it('a fresh key is allowed and nothing is created or counted', () => {
+    const l = new LoginRateLimiter(3, WINDOW, 100)
+    expect(l.check('a')).toEqual({ allowed: true })
+    expect(l.check('a', 'p')).toEqual({ allowed: true })
+    expect(l.size).toBe(0)
+    expect(l.knownSize).toBe(0)
+    expect(remaining(l, 'a')).toBe(3)
+  })
+
+  it('a key under its limit is allowed and keeps its remaining attempts', () => {
+    const l = new LoginRateLimiter(3, WINDOW, 100)
+    hit(l, 'a', 2)
+    for (let i = 0; i < 10; i++) expect(l.check('a')).toEqual({ allowed: true })
+    expect(l.size).toBe(1)
+    expect(remaining(l, 'a')).toBe(1)
+  })
+
+  it('a key over its limit gets the refusal and Retry-After acquire gives, over and over', () => {
+    const l = new LoginRateLimiter(2, 10_000, 100)
+    hit(l, 'a', 2)
+    for (const advance of [0, 2_500, 7_499]) {
+      vi.advanceTimersByTime(advance)
+      const checked = l.check('a')
+      expect(checked.allowed).toBe(false)
+      expect(checked).toEqual(l.acquire('a'))
+    }
+    expect(l.check('a')).toEqual({ allowed: false, retryAfterSeconds: 1 })
+    expect(l.size).toBe(1)
+  })
+
+  it('does not extend the lockout and leaves an expired entry for acquire to drop', () => {
+    const l = new LoginRateLimiter(1, WINDOW, 100)
+    hit(l, 'a')
+    vi.advanceTimersByTime(WINDOW - 1)
+    expect(l.check('a').allowed).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(l.check('a')).toEqual({ allowed: true })
+    expect(l.size).toBe(1)
+    expect(l.acquire('a').allowed).toBe(true)
+    expect(l.acquire('a').allowed).toBe(false)
+  })
+
+  it('a parent over its limit refuses a key that has budget left, and creates no slot for it', () => {
+    const l = new LoginRateLimiter(5, 10_000, 100, undefined, 2, 100, 1)
+    hit(l, 'k1', 1, 'p')
+    hit(l, 'k2', 1, 'p')
+    expect(l.size).toBe(3)
+    const checked = l.check('k3', 'p')
+    expect(checked).toEqual({ allowed: false, retryAfterSeconds: 10 })
+    expect(checked).toEqual(l.acquire('k3', 'p'))
+    expect(l.size).toBe(3)
+    // without the parent the key is fine
+    expect(l.check('k3')).toEqual({ allowed: true })
+  })
+
+  it('the longer of the key and parent waits wins, as in acquire', () => {
+    const l = new LoginRateLimiter(1, 10_000, 100, undefined, 1, 100, 1)
+    hit(l, 'parent-only')
+    vi.advanceTimersByTime(4_000)
+    hit(l, 'k', 1) // key window starts 4 s later
+    const checked = l.check('k', 'parent-only')
+    expect(checked).toEqual({ allowed: false, retryAfterSeconds: 10 })
+    expect(checked).toEqual(l.acquire('k', 'parent-only'))
+  })
+
+  describe('saturated limiter (every entry locked out)', () => {
+    const saturated = () => {
+      const l = new LoginRateLimiter(1, WINDOW, 2, undefined, 50, 100, 1)
+      hit(l, 'a')
+      hit(l, 'b')
+      return l
+    }
+
+    it('a tracked locked-out key is still refused', () => {
+      const l = saturated()
+      expect(l.check('a')).toEqual(l.acquire('a'))
+      expect(l.check('a').allowed).toBe(false)
+      expect(l.size).toBe(2)
+    })
+
+    it('an untracked key is allowed by check and takes nothing from the overflow bucket', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const l = saturated()
+      for (let i = 0; i < 5; i++) expect(l.check(`new${i}`)).toEqual({ allowed: true })
+      expect(l.size).toBe(2)
+      expect(l.knownSize).toBe(0)
+      // acquire still decides: the one overflow token is intact, then the bucket is empty
+      expect(l.acquire('new0').allowed).toBe(true)
+      expect(l.acquire('new1').allowed).toBe(false)
+    })
+
+    it('does not change which known-good key may use the reserved bucket', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const l = new LoginRateLimiter(1, 100_000, 2, undefined, 50, 100, 1, 4, KNOWN_GOOD_TTL_MS, KNOWN_GOOD_REFILL_MS, KNOWN_GOOD_GLOBAL_REFILL_MS)
+      l.recordSuccess('good')
+      hit(l, 'a')
+      hit(l, 'b')
+      for (let i = 0; i < 5; i++) expect(l.check('good')).toEqual({ allowed: true })
+      expect(l.knownSize).toBe(1)
+      expect(l.acquire('good').allowed).toBe(true)
+      expect(l.acquire('good').allowed).toBe(false)
+    })
+  })
+})

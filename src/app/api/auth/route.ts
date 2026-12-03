@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs'
 import { generateToken, isAuthenticated } from '@/lib/auth'
 import { readPasswordConfig, type PasswordConfig } from '@/lib/data-store'
 import { getClientKeys, getTrustedProxyHops } from '@/lib/client-ip'
+import { AUTH_BODY_MAX_BYTES, readCappedJson } from '@/lib/capped-json'
 import { loginRateLimiter } from '@/lib/login-rate-limit'
 import { safeEqual } from '@/lib/secure-compare'
 
@@ -10,17 +11,33 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ authenticated: isAuthenticated(req) })
 }
 
+function tooManyAttempts(retryAfterSeconds: number) {
+  return NextResponse.json(
+    { error: 'Too many failed login attempts. Try again later.' },
+    { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } },
+  )
+}
+
 export async function POST(req: NextRequest) {
-  let body: { password?: string }
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+  // A client that is already locked out is refused before its body is read
+  // (nothing is counted here; `acquire` below still does the counting).
+  const client = getClientKeys(req.headers, getTrustedProxyHops())
+  const locked = loginRateLimiter.check(client.key, client.parent)
+  if (!locked.allowed) return tooManyAttempts(locked.retryAfterSeconds)
+
+  // The body is one short password: read a small, fixed amount at most.
+  const read = await readCappedJson(req, AUTH_BODY_MAX_BYTES)
+  if (!read.ok) {
+    return NextResponse.json({ error: read.error }, { status: read.status })
   }
 
-  const { password } = body
-  if (!password) {
+  // Any JSON value may arrive: only an object can carry a password (`null` has no properties).
+  const password = (read.value as { password?: unknown } | null)?.password
+  if (password === undefined || password === null || password === '') {
     return NextResponse.json({ error: 'Password required' }, { status: 400 })
+  }
+  if (typeof password !== 'string') {
+    return NextResponse.json({ error: 'Password must be a string' }, { status: 400 })
   }
 
   // Check persisted password (UI change-password) first, then env vars, then dev default
@@ -58,14 +75,8 @@ export async function POST(req: NextRequest) {
 
   // Limit guessing per client. Over the limit the password is not looked at at
   // all, so the right password does not get through either until the window ends.
-  const client = getClientKeys(req.headers, getTrustedProxyHops())
   const gate = loginRateLimiter.acquire(client.key, client.parent)
-  if (!gate.allowed) {
-    return NextResponse.json(
-      { error: 'Too many failed login attempts. Try again later.' },
-      { status: 429, headers: { 'Retry-After': String(gate.retryAfterSeconds) } },
-    )
-  }
+  if (!gate.allowed) return tooManyAttempts(gate.retryAfterSeconds)
 
   if (!(await verify(password))) {
     return NextResponse.json({ error: 'Invalid password' }, { status: 401 })

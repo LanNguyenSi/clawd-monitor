@@ -166,7 +166,8 @@ characters", checked before the byte rule) and at most 72 bytes in UTF-8
 (HTTP 400, the settings form shows the message). The minimum counts
 characters, the maximum counts bytes, so non-ASCII characters count 2 to 4
 bytes each against the upper bound (24 characters of 3 bytes fit, 25 do not).
-Neither bound is a login rule: `POST /api/auth` checks no password length, so
+Neither bound is a login rule: `POST /api/auth` checks no password length (it
+only caps the request body, see [Login rate limit](#login-rate-limit)), so
 an `ADMIN_PASSWORD` shorter than 8 characters, or an `ADMIN_PASSWORD_HASH`
 made from a shorter password, still logs in; the minimum applies only to a
 new password being chosen. The byte bound exists because bcrypt hashes only
@@ -209,10 +210,33 @@ attempts gets `429 Too Many Requests` with a `Retry-After` header (seconds until
 the window ends) for every further attempt until the window has passed, and
 **the password is not checked at all** while it is locked out, so the right
 password is refused too. A successful login clears the client's count. Requests
-that never reach the password check do not count: an unparsable body or a
-missing password (400), and a server-side error such as an unreadable
-`password.json` or no configured password in production (500). The limits are
-constants (`src/lib/login-rate-limit.ts`), not settings.
+that never reach the password check do not count: an unparsable body, a
+missing password or one that is not a string (400), a body over the size cap
+below (413), and a server-side error such as an unreadable `password.json` or
+no configured password in production (500). The limits are constants
+(`src/lib/login-rate-limit.ts`), not settings.
+
+A client that is already locked out is refused before its request body is
+read: it gets the `429` whatever it sends, and a body that would otherwise be a
+`400`, `413` or `500` is not looked at. Everyone else has the body read with a
+cap of **8 KiB** (a login body is one short password; the cap is not a password
+length rule and no password is refused for its length). A declared
+`Content-Length` over the cap is answered `413 Request body too large` without
+reading the body; a body sent without a length (chunked) is read only until it
+passes the cap and then refused the same way, so the server never holds more
+than the cap plus one chunk of it. The `429` for a client that is locked out
+is decided from the counters without counting; a client that the full
+limiter cannot track (see below) is decided when its attempt is counted, after
+the body has been read.
+
+The same protection for every other route is a setting in `next.config.mjs`:
+`experimental.middlewareClientMaxBodySize` is `64kb`. Next copies each request
+body into a buffer for the middleware, up to this size (its default is 10 MiB),
+before any route sees it, so unauthenticated POSTs of large bodies cost memory
+in proportion to their size. A body over 64 KiB reaches a route cut off at 64
+KiB, and Next logs a warning line per such request; the dashboard sends small
+JSON only, so a client that posts more than 64 KiB through the dashboard or
+the `/api/proxy/[...path]` catch-all would see its body truncated.
 
 The current-password check of `POST /api/auth/change-password` (needs a
 session) is limited the same way, in a separate set of counters: wrong current
