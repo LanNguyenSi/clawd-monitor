@@ -46,7 +46,9 @@ Agent → server:
   `auth` message with a field outside these bounds is answered like any other
   message that fails validation, with `Invalid message format` (see
   [Errors](#errors)), and the value is not written to the server log. Fix the
-  `agentId` or `name` in the agent's configuration. The bounds exist because
+  `agentId` or `name` in the agent's configuration. A persisted token stays
+  bound to the `agentId` it first connected with, so an agent whose `agentId`
+  had to change needs a new token (revoke the old one). The bounds exist because
   these values are shown in the dashboard and written to the server log, so a
   stray newline or terminal escape in a host name would corrupt both.
 - `gatewayUrl` and `gatewayToken` are optional. The server accepts any
