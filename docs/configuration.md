@@ -216,15 +216,17 @@ below (413), and a server-side error such as an unreadable `password.json` or
 no configured password in production (500). The limits are constants
 (`src/lib/login-rate-limit.ts`), not settings.
 
-A client that is already locked out is refused before its request body is
-read: it gets the `429` whatever it sends, and a body that would otherwise be a
+A client that is already locked out is refused before the route reads or
+parses its request body: it gets the `429` whatever it sends, and a body that would otherwise be a
 `400`, `413` or `500` is not looked at. Everyone else has the body read with a
 cap of **8 KiB** (a login body is one short password; the cap is not a password
-length rule and no password is refused for its length). A declared
+length rule, although a password long enough to push the body past 8 KiB is
+refused with the `413` below). A declared
 `Content-Length` over the cap is answered `413 Request body too large` without
-reading the body; a body sent without a length (chunked) is read only until it
-passes the cap and then refused the same way, so the server never holds more
-than the cap plus one chunk of it. The `429` for a client that is locked out
+reading it in the route; a body sent without a length (chunked) is read only until it
+passes the cap and then refused the same way, so the route never holds more
+than the cap plus one chunk of it. Next itself still receives the whole
+request body before any route runs and keeps up to 64 KiB of it (below). The `429` for a client that is locked out
 is decided from the counters without counting; a client that the full
 limiter cannot track (see below) is decided when its attempt is counted, after
 the body has been read.
