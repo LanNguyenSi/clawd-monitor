@@ -153,7 +153,7 @@ export function runAgentHeartbeat(): void {
       continue
     }
     if (!entry.alive) {
-      console.warn(`[agent-ws] Terminating connection of agent ${entry.agentId}: no pong since the last ping`)
+      console.warn(`[agent-ws] Terminating connection of agent ${logSafe(entry.agentId)}: no pong since the last ping`)
       try {
         ws.terminate()
       } catch {
@@ -422,7 +422,7 @@ export function admitUnauthenticated(ws: WebSocket, req: IncomingMessage): PreAu
         authenticatedSockets.size >= AGENT_WS_MAX_AUTHENTICATED ||
         authenticatedKeyCount(client.key) >= AGENT_WS_MAX_AUTHENTICATED_PER_KEY
       ) {
-        console.warn(`[agent-ws] Refusing connection of agent ${agent.agentId}: too many authenticated connections`)
+        console.warn(`[agent-ws] Refusing connection of agent ${logSafe(agent.agentId)}: too many authenticated connections`)
         reject(WS_CLOSE_TRY_AGAIN_LATER, 'Server busy')
         return null
       }
