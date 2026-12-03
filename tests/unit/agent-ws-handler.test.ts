@@ -883,3 +883,131 @@ describe('handleAgentConnection – post-auth paths', () => {
     expect(sent.message).toBe('Invalid message format')
   })
 })
+
+// ── identity field bounds at the handshake ───────────────────────────────────
+//
+// The bounds of agentId, name and version (src/lib/schemas.ts) are enforced
+// before any handshake work: a refused value answers with the schema error, the
+// socket stays open, and no log line of the handler is ever reached with it.
+// These cases run with a valid static token, so only the identity field is
+// wrong: reaching a log line here would mean the value was used before the
+// schema had its say.
+
+describe('handleAgentConnection – identity fields the schema refuses', () => {
+  const STATIC_TOKEN = 'bounds-static-token'
+  let handleAgentConnection: (ws: WebSocket, req: IncomingMessage) => void
+  let warnSpy: ReturnType<typeof vi.spyOn>
+  let logSpy: ReturnType<typeof vi.spyOn>
+
+  // A socket that only ever sees "Invalid message format" stays open, so each
+  // case uses its own client address (4 unauthenticated slots per key) and
+  // closes its socket when it is done with it.
+  let peerSeq = 0
+  function nextReq(): IncomingMessage {
+    peerSeq += 1
+    const a = Math.floor(peerSeq / 250) % 250
+    const b = (peerSeq % 250) + 1
+    return { socket: { remoteAddress: `10.8.${a}.${b}` }, headers: {} } as unknown as IncomingMessage
+  }
+
+  beforeAll(async () => {
+    vi.stubEnv('AGENT_TOKENS', STATIC_TOKEN)
+    vi.resetModules()
+    const mod = await import('@/lib/agent-ws-handler')
+    handleAgentConnection = mod.handleAgentConnection
+  })
+
+  afterAll(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+    mockReadTokens.mockReset()
+    mockReadTokens.mockReturnValue([])
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockReadTokens.mockReturnValue([])
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    warnSpy.mockRestore()
+    logSpy.mockRestore()
+  })
+
+  /** Everything the handler logged: nothing at all is the expectation here. */
+  const logged = () => [...warnSpy.mock.calls, ...logSpy.mock.calls].map((c) => c.map(String).join(' '))
+
+  async function expectRefusedBeforeAnyHandshakeWork(payload: Record<string, unknown>): Promise<void> {
+    const ws = makeMockWs()
+    handleAgentConnection(ws as unknown as WebSocket, nextReq())
+    try {
+      await emitAndWait(ws, payload)
+
+      expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toEqual({
+        type: 'error',
+        message: 'Invalid message format',
+      })
+      expect(ws.close).not.toHaveBeenCalled()
+      expect(mockRegistry.register).not.toHaveBeenCalled()
+      expect(mockReadTokens).not.toHaveBeenCalled()
+      expect(logged()).toEqual([])
+    } finally {
+      ws.emit('close')
+    }
+  }
+
+  const BANNED: ReadonlyArray<readonly [string, string]> = [
+    ['a line feed', '\n'],
+    ['a carriage return', '\r'],
+    ['an escape', '\u001b'],
+    ['a right-to-left override', '\u202e'],
+    ['a left-to-right isolate', '\u2066'],
+    ['a zero width space', '\u200b'],
+    ['a line separator', '\u2028'],
+  ]
+  const OVER_BOUND = 'x'.repeat(129)
+
+  for (const field of ['agentId', 'name'] as const) {
+    for (const [label, char] of BANNED) {
+      it(`answers "Invalid message format" and logs nothing for an auth message with ${label} in ${field}`, async () => {
+        await expectRefusedBeforeAnyHandshakeWork({
+          ...AUTH_MSG,
+          token: STATIC_TOKEN,
+          [field]: `evil${char}agent`,
+        })
+      })
+    }
+
+    it(`answers "Invalid message format" when ${field} is over its bound`, async () => {
+      await expectRefusedBeforeAnyHandshakeWork({ ...AUTH_MSG, token: STATIC_TOKEN, [field]: OVER_BOUND })
+    })
+  }
+
+  it('refuses a version with a control character or over 64 characters before any handshake work', async () => {
+    for (const version of ['1.0\u000a0', '1.0.0\u202e', `${'1'.repeat(64)}-extra`]) {
+      await expectRefusedBeforeAnyHandshakeWork({ ...AUTH_MSG, token: STATIC_TOKEN, version })
+    }
+  })
+
+  it('still connects an agent identity of the shapes the reference agent uses', async () => {
+    for (const identity of [
+      { agentId: '3f2504e0-4f89-41d3-9a0c-0305e82c3301', name: 'My OpenClaw Host', version: '0.4.1' },
+      { agentId: 'agent-id-abc', name: 'Máy chủ ô #3 (rack 12)', version: '1.0.0' },
+      { agentId: 'srv-ä-ö-ü.internal', name: 'A', version: '1' },
+    ]) {
+      const ws = makeMockWs()
+      handleAgentConnection(ws as unknown as WebSocket, nextReq())
+      try {
+        await emitAndWait(ws, { ...AUTH_MSG, token: STATIC_TOKEN, ...identity })
+
+        expect(JSON.parse(ws.send.mock.calls[0][0] as string).type).toBe('auth_ok')
+        expect(ws.close).not.toHaveBeenCalled()
+      } finally {
+        ws.emit('close')
+      }
+    }
+    expect(mockRegistry.register).toHaveBeenCalledTimes(3)
+  })
+})

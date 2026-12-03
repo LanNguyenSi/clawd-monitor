@@ -77,7 +77,7 @@ expanded, not overridden). After that import:
   `next({ dev, hostname, port, httpServer: nextServer })` (`server.ts:47#"next({ dev, hostname, port"`).
 - Its static import of the WebSocket handler (`server.ts:7#"handleAgentConnection"`)
   evaluates three more module-level reads: `AGENT_TOKENS`
-  (`src/lib/agent-ws-handler.ts:10-13#".filter(Boolean)"`), `AGENT_TTL_MS`
+  (`src/lib/agent-ws-handler.ts:11-14#".filter(Boolean)"`), `AGENT_TTL_MS`
   (`src/lib/agent-registry.ts:37#"AGENT_TTL_MS"`) and
   `CLAWD_MONITOR_DATA_DIR` (`src/lib/data-store.ts:5#"CLAWD_MONITOR_DATA_DIR"`).
 
@@ -155,10 +155,10 @@ removes the file; removing `password.json` restores the env password, removing
   (`src/app/api/settings/tokens/route.ts:46#"bcrypt.hash(rawToken, 10)"`);
   the raw token is returned once, in the `POST` response. A successful
   handshake with such a token stamps its `lastUsedAt`
-  (`src/lib/agent-ws-handler.ts:175#"current.lastUsedAt"`), which the `GET`
+  (`src/lib/agent-ws-handler.ts:176#"current.lastUsedAt"`), which the `GET`
   list returns and the settings page shows, and binds the token to the
   handshake's `agentId` when it has none yet
-  (`src/lib/agent-ws-handler.ts:176#"current.agentId = msg.agentId"`).
+  (`src/lib/agent-ws-handler.ts:177#"current.agentId = msg.agentId"`).
 
 ## Admin password precedence
 

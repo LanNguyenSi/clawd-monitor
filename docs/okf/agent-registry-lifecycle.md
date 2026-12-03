@@ -73,22 +73,22 @@ those constants are read (after the `.env` files were loaded).
 2. Before that, a socket is held to limits in `src/lib/agent-ws-limits.ts`
    until it authenticates. At most 32 such sockets exist at once, 4 per client
    key and 16 per IPv6 /48; the next is closed with 1013
-   (`src/lib/agent-ws-limits.ts:328#"AGENT_WS_MAX_UNAUTHENTICATED"`). A slot is
+   (`src/lib/agent-ws-limits.ts:329#"AGENT_WS_MAX_UNAUTHENTICATED"`). A slot is
    given back once the socket authenticated, closed, errored, timed out or was
    rejected and the work for its messages (a token compare in progress) has
    settled. A deadline of 10 s closes a silent socket with 1008
-   (`src/lib/agent-ws-limits.ts:370#"AGENT_WS_AUTH_TIMEOUT_MS"`). A frame over
+   (`src/lib/agent-ws-limits.ts:371#"AGENT_WS_AUTH_TIMEOUT_MS"`). A frame over
    8 KiB closes it with 1009 before any parse
-   (`src/lib/agent-ws-handler.ts:41#"guard.tooLarge(raw)"`). A handshake that
+   (`src/lib/agent-ws-handler.ts:42#"guard.tooLarge(raw)"`). A handshake that
    needs the token store is charged to the client IP first, 10 per 15 minutes,
    and the socket is closed with 1008 before the store is read when the
    budget is used up; a socket gets one such handshake, and an `auth` message
    sent meanwhile is ignored
-   (`src/lib/agent-ws-handler.ts:77#"guard.admitHandshake()"`). These
+   (`src/lib/agent-ws-handler.ts:78#"guard.admitHandshake()"`). These
    refusals send no `auth_error`. The server as a whole refuses any frame over
-   1 MiB (`src/lib/agent-ws-limits.ts:101#"maxPayload"`). After the token was
+   1 MiB (`src/lib/agent-ws-limits.ts:102#"maxPayload"`). After the token was
    accepted, the authenticated sockets are bounded too: 128 in total and 16 per
-   client key (`src/lib/agent-ws-limits.ts:421#"AGENT_WS_MAX_AUTHENTICATED"`).
+   client key (`src/lib/agent-ws-limits.ts:422#"AGENT_WS_MAX_AUTHENTICATED"`).
    A socket over either cap is closed with 1013 and no `auth_error`, before
    the registry is touched, so an existing entry of that `agentId` is not
    replaced by a refused connection.
@@ -96,20 +96,20 @@ those constants are read (after the `.env` files were loaded).
    `wsMessageSchema`
    (`auth`, `snapshot` or `ping`). A frame that is not JSON is dropped
    without a reply
-   (`src/lib/agent-ws-handler.ts:52-53#"return"`); a JSON frame that fails
+   (`src/lib/agent-ws-handler.ts:53-54#"return"`); a JSON frame that fails
    the schema gets `{type:'error'}` and the socket stays open
-   (`src/lib/agent-ws-handler.ts:48#"Invalid message format"`).
+   (`src/lib/agent-ws-handler.ts:49#"Invalid message format"`).
 4. Before authentication, any valid non-`auth` message gets `auth_error`
    and the socket is closed
-   (`src/lib/agent-ws-handler.ts:57-59#"ws.close()"`).
+   (`src/lib/agent-ws-handler.ts:58-60#"ws.close()"`).
 5. The token is checked against the `AGENT_TOKENS` list first (a constant-time
    `safeEqual` compare against every configured token, the verdicts combined
    after the loop, so neither a match nor its position shortens the work,
-   `src/lib/agent-ws-handler.ts:279-285#"safeEqual(token, t)"`), then with `bcrypt.compare` against every `tokenHash` in
+   `src/lib/agent-ws-handler.ts:280-286#"safeEqual(token, t)"`), then with `bcrypt.compare` against every `tokenHash` in
    `tokens.json`, and stops at the next entry once the socket is gone
-   (`src/lib/agent-ws-handler.ts:100-105#"tokenValid = true"`). A miss sends
+   (`src/lib/agent-ws-handler.ts:101-106#"tokenValid = true"`). A miss sends
    `auth_error` and closes the socket with code 1008
-   (`src/lib/agent-ws-handler.ts:197#"guard.close(1008"`). A `tokens.json` read
+   (`src/lib/agent-ws-handler.ts:198#"guard.close(1008"`). A `tokens.json` read
    that throws (the file is corrupt, empty, unreadable or holds an entry that is
    not an object with string `id`, `name`, `tokenHash` and `createdAt` and, when
    present, a string `lastUsedAt` and `agentId`; only a missing file reads as no
@@ -117,7 +117,7 @@ those constants are read (after the `.env` files were loaded).
    (`Server busy`), no `auth_error` (which would make the reference agent stop
    for good), and a warning that carries only the error message, naming the
    file, so the client learns only that the handshake should be retried, not why, and the operator sees the
-   cause (`src/lib/agent-ws-handler.ts:90-92#"WS_CLOSE_TRY_AGAIN_LATER"`).
+   cause (`src/lib/agent-ws-handler.ts:91-93#"WS_CLOSE_TRY_AGAIN_LATER"`).
 6. On success the handler takes the authenticated slot and calls
    `registry.register()` with the agent's self-reported `agentId`, `name`,
    `version`, `gatewayUrl` and `gatewayToken`, then sends `auth_ok`; no `await`
@@ -130,7 +130,7 @@ those constants are read (after the `.env` files were loaded).
    offline ones (`src/lib/agent-registry.ts:72#"AGENT_REGISTRY_MAX_ENTRIES"`);
    the handler then gives the slot back and closes the socket with 1013. An
    `agentId` that already has an entry is never refused by this cap
-   (`src/lib/agent-ws-handler.ts:213-231#"auth_ok"`). The handshake does not
+   (`src/lib/agent-ws-handler.ts:214-232#"auth_ok"`). The handshake does not
    validate `gatewayUrl` (the documented agent protocol sends a loopback
    URL); the only consumer that fetches it, the logs route, does so through
    `remoteGatewayFetch`, which applies the full URL rule (https, host and port
@@ -140,11 +140,11 @@ those constants are read (after the `.env` files were loaded).
 
 After authentication only `snapshot` and `ping` are handled; a second
 `auth` message is ignored
-(`src/lib/agent-ws-handler.ts:236-252#"type: 'pong'"`). A snapshot is stored
+(`src/lib/agent-ws-handler.ts:237-253#"type: 'pong'"`). A snapshot is stored
 under the connection's own `agentId`, not the `agentId` field inside the
 snapshot payload, and only when the connection still owns the entry (see
 "Newest connection wins")
-(`src/lib/agent-ws-handler.ts:244#"registry.update(ws, agentId, msg.data)"`).
+(`src/lib/agent-ws-handler.ts:245#"registry.update(ws, agentId, msg.data)"`).
 
 ## Persisted tokens are bound to an agent on first use
 
@@ -158,7 +158,7 @@ as an invalid token, registry untouched) when any entry's `agentId` equals the
 handshake's; a missing file reads as no entries, an unreadable or corrupt one
 refuses the handshake too (fail closed) but retryably, with close 1013 and no
 `auth_error`, so the reference agent reconnects instead of stopping
-(`src/lib/agent-ws-handler.ts:111-142#"if (staticMatch)"`). A match against a persisted
+(`src/lib/agent-ws-handler.ts:112-143#"if (staticMatch)"`). A match against a persisted
 token is bound: the handler re-reads `tokens.json` after the bcrypt
 comparison, patches only the matched id and rewrites the file with no await
 in between, so a token created or revoked during the comparison is neither lost
@@ -168,14 +168,14 @@ entry without `agentId` records the handshake's `agentId` in that write
 (existing tokens bind on their next handshake); an entry with another
 `agentId` is rejected with the same `auth_error` and close 1008 as an invalid
 token, and the registry is not touched
-(`src/lib/agent-ws-handler.ts:165#"current.agentId !== msg.agentId"`).
+(`src/lib/agent-ws-handler.ts:166#"current.agentId !== msg.agentId"`).
 The same write stamps `lastUsedAt`
-(`src/lib/agent-ws-handler.ts:175#"current.lastUsedAt"`). A failed write does
+(`src/lib/agent-ws-handler.ts:176#"current.lastUsedAt"`). A failed write does
 not fail the handshake of an already bound token, but a failed write of a new
 binding does (fail closed), because the token would otherwise stay usable for
 any `agentId`
-(`src/lib/agent-ws-handler.ts:180#"best effort"`,
-`src/lib/agent-ws-handler.ts:186#"needsBinding"`). Binding is trust on
+(`src/lib/agent-ws-handler.ts:181#"best effort"`,
+`src/lib/agent-ws-handler.ts:187#"needsBinding"`). Binding is trust on
 first use and not unique: two tokens may bind the same `agentId` (a token is
 rotated by creating the new one before revoking the old), and revoking a token
 drops its binding with the entry. An entry whose stored `agentId` is the empty
@@ -211,7 +211,7 @@ connection of the real agent could overwrite fresh data.
 The replaced socket is dropped, not left silently connected. When the
 handler's `registry.update()` returns `false`, the handler sends no `ack`,
 logs a warning and closes that socket with code 4000
-(`src/lib/agent-ws-handler.ts:244-248#"REPLACED_CLOSE_CODE"`). The close
+(`src/lib/agent-ws-handler.ts:245-249#"REPLACED_CLOSE_CODE"`). The close
 happens on the replaced socket's own next `snapshot`, never inside
 `register()`, which keeps its rule of not touching the old socket (event
 loop interference with the new connection). An agent that sees 4000 has been
@@ -223,7 +223,7 @@ dropped stream. A `ping` on a replaced socket is still answered with `pong`
 and does not close it, because it writes nothing. A replaced socket that never
 sends a snapshot is closed with 4000 as well, by the heartbeat: on its next
 tick, a later turn of the event loop than the registration that replaced it
-(`src/lib/agent-ws-limits.ts:139#"export function runAgentHeartbeat"`). The close of the replaced
+(`src/lib/agent-ws-limits.ts:140#"export function runAgentHeartbeat"`). The close of the replaced
 socket reaches `disconnect(agentId, ws)` as a stale socket and leaves the
 agent online. Pinned by `tests/unit/agent-ws-replaced-socket.test.ts` and the
 `update` cases in `tests/unit/agent-registry.test.ts`.
@@ -236,17 +236,17 @@ never sends snapshots keeps `lastSnapshotAt` at its last snapshot (or `0`).
 ## Offline and eviction
 
 An entry goes offline only through `disconnect()` from the socket's `close`
-handler (`src/lib/agent-ws-handler.ts:262#"registry.disconnect(agentId, ws)"`).
+handler (`src/lib/agent-ws-handler.ts:263#"registry.disconnect(agentId, ws)"`).
 There is no idle timeout on snapshots: an entry whose socket stays open and
 answers pings is online indefinitely, whether or not it sends snapshots. The
 server does ping, though: every 30 s the heartbeat pings each authenticated
 socket and terminates one that did not answer the previous ping
-(`src/lib/agent-ws-limits.ts:67#"AGENT_WS_PING_INTERVAL_MS"`,
-`src/lib/agent-ws-limits.ts:157#"ws.terminate()"`). The terminate ends in the
+(`src/lib/agent-ws-limits.ts:68#"AGENT_WS_PING_INTERVAL_MS"`,
+`src/lib/agent-ws-limits.ts:158#"ws.terminate()"`). The terminate ends in the
 socket's `close` event, so a dead peer (a half-open connection) takes the
 same path to offline, and then to eviction, as a clean close, within one to
 two intervals. One timer serves every server of the process: the first server starts it
-(`src/lib/agent-ws-limits.ts:183#"export function startAgentHeartbeat"`) and
+(`src/lib/agent-ws-limits.ts:184#"export function startAgentHeartbeat"`) and
 it is cleared when the last one closes.
 
 Eviction is lazy. `cleanup()` deletes an entry when it is offline and
@@ -293,7 +293,7 @@ and does not touch the registry. A token is checked only during the
 handshake, so a connected agent keeps its socket and keeps sending
 snapshots after its token is deleted; the deletion takes effect on its next
 reconnect. `AGENT_TOKENS` is read once at module load
-(`src/lib/agent-ws-handler.ts:10-13#".filter(Boolean)"`), so removing a
+(`src/lib/agent-ws-handler.ts:11-14#".filter(Boolean)"`), so removing a
 static token takes a restart.
 
 ## What the registry exposes

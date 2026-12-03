@@ -89,7 +89,7 @@ The data is only as fresh as the agent's last `snapshot` message; these
 widgets send nothing to the agent. The snapshot fields are fixed
 by `agentSnapshotSchema`: `sessions`, `cronJobs`, `metrics`, `memoryFiles`
 and `containers`
-(`src/lib/schemas.ts:8-22#"containers: z.array(z.unknown()).default([])"`).
+(`src/lib/schemas.ts:9-23#"containers: z.array(z.unknown()).default([])"`).
 When the entry is offline, these widgets show an "Agent offline" state with
 the last-seen time instead of the stale data, for example
 `src/components/widgets/DockerWidget.tsx:42#"!snapshotData.online"`; the

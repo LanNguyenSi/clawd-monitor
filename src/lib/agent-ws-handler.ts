@@ -6,6 +6,7 @@ import { readTokens, writeTokens, type TokenEntry } from './data-store.js'
 import { wsMessageSchema, type ValidatedWsMessage } from './schemas.js'
 import { safeEqual } from './secure-compare.js'
 import { admitUnauthenticated, AGENT_WS_REPLACED_CLOSE_CODE, WS_CLOSE_TRY_AGAIN_LATER } from './agent-ws-limits.js'
+import { logSafe } from './log-text.js'
 // Static tokens from env (for backward compat + default setup)
 const STATIC_TOKENS = (process.env.AGENT_TOKENS ?? '')
   .split(',')
@@ -136,7 +137,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
           return
         }
         if (entries.some((t) => t.agentId === msg.agentId)) {
-          console.warn(`[agent-ws] Auth failed for agentId=${msg.agentId}: a static token cannot claim an agentId bound to a persisted token`)
+          console.warn(`[agent-ws] Auth failed for agentId=${logSafe(msg.agentId)}: a static token cannot claim an agentId bound to a persisted token`)
           tokenValid = false
         }
       }
@@ -168,7 +169,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
           // nothing about the binding; the server log names the mismatch (never
           // the token). The binding is read from the fresh copy, so two
           // handshakes racing on one unbound token cannot both bind.
-          console.warn(`[agent-ws] Auth failed for agentId=${msg.agentId}: token "${current.name}" (${current.id}) is bound to another agentId`)
+          console.warn(`[agent-ws] Auth failed for agentId=${logSafe(msg.agentId)}: token "${logSafe(current.name)}" (${logSafe(current.id)}) is bound to another agentId`)
           tokenValid = false
         } else {
           const needsBinding = current.agentId === undefined
@@ -184,7 +185,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
             // on every restart), so that handshake fails closed. The agent
             // retries once the data dir is writable.
             if (needsBinding) {
-              console.warn(`[agent-ws] Could not bind token "${current.name}" (${current.id}) to agentId=${msg.agentId}; rejecting handshake: ${err instanceof Error ? err.message : 'unknown error'}`)
+              console.warn(`[agent-ws] Could not bind token "${logSafe(current.name)}" (${logSafe(current.id)}) to agentId=${logSafe(msg.agentId)}; rejecting handshake: ${err instanceof Error ? err.message : 'unknown error'}`)
               tokenValid = false
             }
           }
@@ -192,7 +193,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
       }
 
       if (!tokenValid) {
-        console.warn(`[agent-ws] Auth failed for agentId=${msg.agentId} — invalid token`)
+        console.warn(`[agent-ws] Auth failed for agentId=${logSafe(msg.agentId)} — invalid token`)
         send(ws, { type: 'auth_error', message: 'Invalid token' })
         guard.close(1008, 'Invalid token')
         return
@@ -221,7 +222,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
           gatewayToken: msg.gatewayToken,
         })
       ) {
-        console.warn(`[agent-ws] Refusing connection of agent ${msg.agentId}: the agent registry is full`)
+        console.warn(`[agent-ws] Refusing connection of agent ${logSafe(msg.agentId)}: the agent registry is full`)
         slot.refuse()
         return
       }
@@ -229,7 +230,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
       authenticated = true
 
       send(ws, { type: 'auth_ok' })
-      console.log(`[agent-ws] Agent connected: "${msg.name}" (${msg.agentId})`)
+      console.log(`[agent-ws] Agent connected: "${logSafe(msg.name)}" (${logSafe(msg.agentId)})`)
       return
     }
 
@@ -242,7 +243,7 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
       // so a reconnecting agent retries with its backoff and becomes the
       // current connection again.
       if (!agentId || !registry.update(ws, agentId, msg.data)) {
-        console.warn(`[agent-ws] Closing connection of agent ${agentId ?? 'unknown'}: this connection no longer owns the agent entry`)
+        console.warn(`[agent-ws] Closing connection of agent ${logSafe(agentId ?? 'unknown')}: this connection no longer owns the agent entry`)
         ws.close(REPLACED_CLOSE_CODE, 'Replaced by a newer connection')
         return
       }
@@ -260,12 +261,12 @@ export function handleAgentConnection(ws: WebSocket, req: IncomingMessage) {
   ws.on('close', () => {
     if (agentId) {
       registry.disconnect(agentId, ws)
-      console.log(`[agent-ws] Agent disconnected: ${agentId}`)
+      console.log(`[agent-ws] Agent disconnected: ${logSafe(agentId)}`)
     }
   })
 
   ws.on('error', (err: Error) => {
-    console.warn(`[agent-ws] Error for ${agentId ?? 'unknown'}:`, err.message)
+    console.warn(`[agent-ws] Error for ${logSafe(agentId ?? 'unknown')}:`, err.message)
   })
 }
 

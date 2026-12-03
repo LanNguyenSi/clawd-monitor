@@ -2,6 +2,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import type { IncomingMessage } from 'http'
 import { LoginRateLimiter } from './login-rate-limit.js'
 import { PEER_ADDR_HEADER, getClientKeys, getTrustedProxyHops, type ClientKeys } from './client-ip.js'
+import { logSafe } from './log-text.js'
 
 /**
  * Limits on the agent WebSocket (/api/agents/ws). Before a socket has
@@ -142,7 +143,7 @@ export function runAgentHeartbeat(): void {
     if (entry.isReplaced()) {
       if (!entry.replacedClosed) {
         entry.replacedClosed = true
-        console.warn(`[agent-ws] Closing connection of agent ${entry.agentId}: this connection no longer owns the agent entry`)
+        console.warn(`[agent-ws] Closing connection of agent ${logSafe(entry.agentId)}: this connection no longer owns the agent entry`)
         try {
           ws.close(AGENT_WS_REPLACED_CLOSE_CODE, 'Replaced by a newer connection')
         } catch {
