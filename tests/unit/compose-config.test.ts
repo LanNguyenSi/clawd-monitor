@@ -481,4 +481,31 @@ describe('Dockerfile Docker CLI apt source', () => {
   it('fails the build when VERSION_CODENAME is absent', () => {
     expect(deriveFrom('codename-absent.conf')).toEqual({ code: 1, out: '' })
   })
+
+  it('purges curl and gnupg in the same RUN, after docker-ce-cli and before the lists are dropped', () => {
+    // The two packages exist only to fetch and dearmor the repo key, so the
+    // runner must not carry a download or a key tool. The purge has to sit in
+    // this same RUN (a later layer only hides the files, it does not remove
+    // them) and before `apt-get clean` (after the last apt install, so nothing
+    // can pull a tool back in, and the apt lists it needs are still present).
+    const install = stepText.search(/apt-get install -y --no-install-recommends\s+ca-certificates curl gnupg\b/)
+    const cli = stepText.search(/apt-get install -y --no-install-recommends docker-ce-cli\b/)
+    const purge = stepText.search(/apt-get purge -y --auto-remove curl gnupg\b/)
+    const clean = stepText.indexOf('apt-get clean')
+    expect(install).toBeGreaterThanOrEqual(0)
+    expect(cli).toBeGreaterThan(install)
+    expect(purge).toBeGreaterThan(cli)
+    expect(purge).toBeLessThan(clean)
+    expect(stepText.match(/apt-get purge/g) ?? []).toHaveLength(1)
+    // --auto-remove also drops the libraries curl pulled in as dependencies;
+    // ca-certificates stays because it was installed explicitly.
+    expect(stepText).not.toMatch(/apt-get purge[^\n]*ca-certificates/)
+  })
+
+  it('keeps the keyring write and the apt source in the runner stage', () => {
+    // The purge removes the gnupg binaries, not the keyring file the apt source
+    // points at: apt keeps verifying the repo with gpgv from the base image.
+    expect(stepText).toContain('signed-by=/etc/apt/keyrings/docker.gpg')
+    expect(text).not.toMatch(/(^|[;&|]\s*)rm\s[^&\n]*keyrings/)
+  })
 })

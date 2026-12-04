@@ -113,6 +113,18 @@ jobs:
           node_major=$(docker run --rm --entrypoint node "$IMAGE" -p 'process.versions.node.split(".")[0]')
           echo "node major: $node_major"
           test "$node_major" = "22"
+          # The runner must carry no download or key tooling: the Dockerfile
+          # installs curl and gnupg only to fetch and dearmor the docker repo
+          # key and purges them in the same RUN, so a found path here means the
+          # purge was dropped or a later layer pulled a tool back in. Each tool
+          # is looked up on its own with `|| true`, so one missing tool does not
+          # hide the other and the scan itself always succeeds under `set -e`.
+          leftover=$(docker run --rm --entrypoint sh "$IMAGE" -c 'command -v curl || true; command -v gpg || true')
+          if [ -n "$leftover" ]; then
+            echo "runner image still carries curl or gpg: $leftover" >&2
+            exit 1
+          fi
+          echo "runner image has no curl or gpg"
       - name: Image starts and answers /api/health
         # Runs the image the way docker-compose.yml does: the container CMD
         # (`node dist/server.js`) as the image user, NODE_ENV=production, the

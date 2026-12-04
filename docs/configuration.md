@@ -478,16 +478,22 @@ seconds).
 
 ## Rollback (agent-relay)
 
-`.relay.yml` sets `rollback: true`, `health: /` and
+`.relay.yml` sets `rollback: true`, `health: /api/health` and
 `compose_file: docker-compose.traefik.yml`. When a deploy's build, `up` or
 health check fails, agent-relay resets the checkout to the previous commit,
 rebuilds and restarts the stack with `docker-compose.traefik.yml`, and checks
-the restored stack again. The health check requests `/` from inside the running
-container and needs a 2xx answer. The rollback only resets the git
-checkout and rebuilds the containers: the data volume and the host env files
-(`.env`, `.env.runtime`) are not touched, so a rollback restores neither; see
-"Backup and restore of the data volume". The exact steps, the post-rollback
-health check and the manual rollback endpoint are described in agent-relay's
+the restored stack again. The health check requests `/api/health` from inside
+the running container and needs a 2xx answer. That route needs no session and
+answers `{"status":"ok",...}` directly (see
+"Container health, memory limit and logs"), which is why the probe does not use
+`/`: the root page redirects an unauthenticated request to `/login`, so a probe
+on `/` sees a redirect instead of the app and a healthy release looks broken,
+which rolls it back. `scripts/relay-config.test.sh` guards the key in CI. The
+rollback only resets the git checkout and rebuilds the containers: the data
+volume and the host env files (`.env`, `.env.runtime`) are not touched, so a
+rollback restores neither; see "Backup and restore of the data volume". The
+exact steps, the post-rollback health check and the manual rollback endpoint
+are described in agent-relay's
 [integration doc](https://github.com/LanNguyenSi/agent-relay/blob/master/docs/integration.md).
 
 If the relay cannot recover, roll back by hand on the server, in the app
