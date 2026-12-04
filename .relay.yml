@@ -1,4 +1,4 @@
 name: clawd-monitor
-health: /
+health: /api/health
 compose_file: docker-compose.traefik.yml
 rollback: true

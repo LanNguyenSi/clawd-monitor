@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest'
 import { createRequire } from 'module'
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync } from 'fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { resolve, join } from 'path'
 import { spawnSync } from 'child_process'
@@ -95,6 +95,107 @@ describe('ci docker-image job', () => {
     expect(run).toContain("'mkdir -p .next/cache/images && test -w .next/cache/images'")
     // A --user override would test root's write permission, not the app user's.
     expect(run).not.toMatch(/--user\b/)
+  })
+})
+
+describe('ci docker-image runner smoke step', () => {
+  const smoke = job.steps.find((s) => s.name === 'Smoke test runner stage')
+  const smokeScript = smoke?.run ?? ''
+  const dirs: string[] = []
+
+  it('scans the image for curl and gpg and fails on any hit, after the tool checks', () => {
+    expect(smokeScript).toMatch(/^set -eu$/m)
+    expect(smokeScript).toContain(
+      `docker run --rm --entrypoint sh "$IMAGE" -c 'command -v curl || true; command -v gpg || true'`,
+    )
+    // The scan must not be able to stop the step by itself (both lookups are
+    // allowed to fail), only a non-empty answer may, and it comes after the
+    // docker-ce-cli and Node checks: a missing CLI is a different breakage.
+    expect(smokeScript).toMatch(/\[ -n "\$leftover" \]; then/)
+    const scan = smokeScript.indexOf('leftover=$(')
+    expect(scan).toBeGreaterThan(smokeScript.indexOf('docker run --rm --entrypoint docker'))
+    expect(scan).toBeGreaterThan(smokeScript.indexOf('test "$node_major" = "22"'))
+    const fail = smokeScript.indexOf('exit 1')
+    expect(fail).toBeGreaterThan(scan)
+  })
+
+  // Replays the step the way Actions runs it (bash -e, no shell key) with a
+  // stub docker that answers per --entrypoint: the CLI version, the Node major,
+  // and the paths the curl/gpg scan reads back.
+  function runSmoke(leftover: string): { status: number | null; stdout: string; stderr: string; log: string[] } {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-runner-smoke-'))
+    dirs.push(dir)
+    const bin = join(dir, 'bin')
+    const log = join(dir, 'calls.log')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(log, '')
+    writeFileSync(
+      join(bin, 'docker'),
+      `#!/bin/bash
+echo "docker $*" >> "$STUB_LOG"
+ep=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--entrypoint" ]; then ep="$a"; fi
+  prev="$a"
+done
+case "$ep" in
+  docker) echo "Docker version 29.1.0, build 1234abc" ;;
+  node) echo "22" ;;
+  sh) printf '%s' "$STUB_LEFTOVER" ;;
+esac
+exit 0
+`,
+    )
+    chmodSync(join(bin, 'docker'), 0o755)
+    writeFileSync(join(dir, 'step.sh'), smokeScript)
+    const r = spawnSync('bash', ['-e', join(dir, 'step.sh')], {
+      timeout: 30_000,
+      encoding: 'utf8',
+      env: {
+        ...({} as NodeJS.ProcessEnv),
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: dir,
+        TMPDIR: dir,
+        IMAGE: 'clawd-monitor:ci',
+        STUB_LOG: log,
+        STUB_LEFTOVER: leftover,
+      },
+    })
+    return {
+      status: r.status,
+      stdout: r.stdout,
+      stderr: r.stderr,
+      log: readFileSync(log, 'utf8').split('\n').filter(Boolean),
+    }
+  }
+
+  afterAll(() => {
+    for (const d of dirs) if (existsSync(d)) rmSync(d, { recursive: true, force: true })
+  })
+
+  it('passes when the image reports neither tool', () => {
+    const r = runSmoke('')
+    expect(r.status).toBe(0)
+    expect(r.stdout).toContain('node major: 22')
+    expect(r.stdout).toContain('runner image has no curl or gpg')
+    expect(r.log.filter((l) => l.startsWith('docker run'))).toHaveLength(3)
+    expect(r.log[2]).toContain('--entrypoint sh')
+    expect(r.log[2]).toContain('command -v curl')
+  })
+
+  it('fails when the image still carries curl', () => {
+    const r = runSmoke('/usr/bin/curl')
+    expect(r.status).not.toBe(0)
+    expect(r.stderr).toContain('runner image still carries curl or gpg')
+    expect(r.stderr).toContain('/usr/bin/curl')
+  })
+
+  it('fails when the image still carries gpg, and names every tool it found', () => {
+    const r = runSmoke('/usr/bin/gpg\n/usr/bin/gpgv')
+    expect(r.status).not.toBe(0)
+    expect(r.stderr).toContain('/usr/bin/gpg')
+    expect(r.stderr).toContain('/usr/bin/gpgv')
   })
 })
 

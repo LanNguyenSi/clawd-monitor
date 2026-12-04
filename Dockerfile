@@ -24,6 +24,10 @@ ENV NODE_ENV=production
 # Install Docker CLI (official repo for current version compatible with Docker 29.x).
 # The apt source uses the codename of the base image itself: node:22-slim follows the
 # current Debian release, so a hard-coded codename mismatches once the base moves on.
+# curl and gnupg only exist to fetch and dearmor the repo key, so the same RUN purges
+# them before the layer closes: the runner keeps no download or key tooling. The
+# keyring file stays, apt verifies the docker repo with gpgv from the base image, and
+# nothing at runtime asks for curl (the compose healthcheck fetches with node).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg && \
     install -m 0755 -d /etc/apt/keyrings && \
@@ -33,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     test -n "$CODENAME" && \
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian $CODENAME stable" > /etc/apt/sources.list.d/docker.list && \
     apt-get update && apt-get install -y --no-install-recommends docker-ce-cli && \
+    apt-get purge -y --auto-remove curl gnupg && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --system --gid 1001 nodejs && \

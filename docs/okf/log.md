@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-04T07:48:10Z, Re-verified after the runtime image purge of curl and gnupg and the relay health path change: the Dockerfile citations were re-pointed, the runtime-stage copy list and the /data ownership claim still hold, GET /api/health still answers without a session; no claim changed.
 - 2026-12-03T10:11:10Z, re-stamp of `agent-registry-lifecycle.md` after the two remaining agent-ws log lines in `src/lib/agent-ws-limits.ts` went through `logSafe` (the no-pong terminate and the per-key cap refusal). The cited lines still hold: the no-pong branch still ends in `ws.terminate()` and the per-key cap check is still inside the `AGENT_WS_MAX_AUTHENTICATED` block; the doc makes no claim about log rendering. Check: `npx -y okf-kit@0.23.0 check --require-anchors docs/okf`.
 - 2026-12-03T07:35:38Z, Re-stamp after the login body cap (#191) and the agent identity bounds (#192); claims re-verified in their reviews.
 - 2026-12-02T07:05:59Z, re-stamp of `auth-and-config-loading.md` after the minimatch 11.0.10 lockfile and override bump (GHSA-cf2h-pxjq-68xw): only the `package.json` override value changed; the cited `start` script (`package.json:7-9`) is unchanged.

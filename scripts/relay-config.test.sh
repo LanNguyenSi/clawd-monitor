@@ -12,7 +12,11 @@
 # intended state is that neither pre_update nor post_update exists). This script keeps the config valid and
 # keeps any re-added hook list valid, so a mistake fails CI instead of every
 # deploy on the server. Unlike the deploy-panel reference, having no hook keys
-# at all passes here; a key left present with null still fails.
+# at all passes here; a key left present with null still fails. The `health`
+# key must name /api/health: the relay probes it inside the running container
+# after `up -d` and needs a 2xx, while the root path only answers a redirect to
+# /login, so `health: /` fails the check of every deploy and rolls the release
+# back.
 # Needs js-yaml from the root node_modules (npm ci at the repository root).
 #   bash scripts/relay-config.test.sh [path to .relay.yml]
 set -euo pipefail
@@ -134,6 +138,38 @@ if (Array.isArray(doc.pre_update)) {
       console.log(`PASS: pre_update.${i} builds no images`);
     }
   });
+}
+// agent-relay's health check requests doc.health from inside the running
+// container after `up -d` and needs a 2xx answer. The dashboard root redirects
+// an unauthenticated request to /login, so `health: /` probes that redirect
+// instead of the app; /api/health answers 200 with {"status":"ok"} with no
+// session (src/app/api/health/route.ts checks no session, and src/middleware.ts
+// only sets the Content-Security-Policy), like the compose healthcheck does.
+// A wrong value here fails the health check of every deploy, which then rolls
+// the release back even though the new code is fine.
+const HEALTH_PATH = "/api/health";
+function healthProbeable(v) {
+  return typeof v === "string" && v === HEALTH_PATH;
+}
+if (healthProbeable(doc.health)) {
+  console.log(`PASS: health is ${HEALTH_PATH}`);
+} else {
+  console.log(`FAIL: health is ${JSON.stringify(doc.health)}, must be ${HEALTH_PATH} (the root path redirects an unauthenticated probe)`);
+  bad++;
+}
+// Self-check of the health predicate, so a weakened or removed check fails this
+// script instead of passing a config that fails every deploy.
+for (const v of [HEALTH_PATH]) {
+  if (!healthProbeable(v)) {
+    console.log(`FAIL: health predicate rejects ${JSON.stringify(v)}`);
+    bad++;
+  }
+}
+for (const v of ["/", "", "/api", "/api/health/", "api/health", "HTTP://x/api/health", null, 200, undefined]) {
+  if (healthProbeable(v)) {
+    console.log(`FAIL: health predicate accepts ${JSON.stringify(v)}`);
+    bad++;
+  }
 }
 console.log(`checked=${total} failed=${bad}`);
 process.exit(bad === 0 ? 0 : 1);
