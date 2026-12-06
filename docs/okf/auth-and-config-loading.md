@@ -147,7 +147,8 @@ unusable. The agent handshake refuses a throwing read retryably (close 1013, no
 `AGENT_TOKENS` token alike; only a missing file is a plain invalid token
 (see agent-registry-lifecycle). The operator repairs or
 removes the file; removing `password.json` restores the env password and
-resets the session epoch to 0 (see Session JWT and cookie), removing
+resets the session epoch to 0, so not-yet-expired tokens of an epoch up to the
+old value can become valid again (see Session JWT and cookie), removing
 `tokens.json` drops every UI-created token.
 
 - `password.json` holds `{hash, epoch}`: the bcrypt hash once the password was

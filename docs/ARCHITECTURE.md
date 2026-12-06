@@ -139,7 +139,8 @@ address, 5 attempts per 15 minutes in memory (see
 ### Unauthenticated endpoints
 
 - `POST /api/auth` (login), `GET /api/auth` (session check) and
-  `DELETE /api/auth` (logout, clears the cookie).
+  `DELETE /api/auth` (logout: clears the cookie, and with a valid session
+  also ends every session).
 - `GET /api/health`: process uptime and the total and online agent counts.
 - `/api/agents/ws`: requires an agent token instead of the admin JWT.
 

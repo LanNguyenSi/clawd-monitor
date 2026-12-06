@@ -717,13 +717,16 @@ the `docker compose up` that starts the stack.
   table is full of locked-out clients (a flood); an address you logged in from
   in the last 14 days still gets one attempt per 10 seconds, any other address
   waits for the flood's entries to expire (up to 15 minutes) or for a restart.
-- **Lost admin password:** delete `password.json` from the data directory
-  (`CLAWD_MONITOR_DATA_DIR`, the data volume under Docker Compose); the env
-  password applies again on the next login. The file also holds the session
-  epoch, so deleting it resets the epoch to 0: a session token minted while the
-  epoch was 0 and not yet expired (24 hours) is accepted again, including one
-  that was ended by a logout or password change since. If such a token may have
-  leaked, rotate `JWT_SECRET` as well (every session ends at the restart).
+- **Lost admin password:** remove only the `hash` key from `password.json` in
+  the data directory (`CLAWD_MONITOR_DATA_DIR`, the data volume under Docker
+  Compose) and keep `epoch`; the env password applies again on the next login
+  and every ended session stays ended. Do not delete the file or restore an
+  older copy of it: the file holds the session epoch, and a lower epoch makes
+  ended tokens valid again. Deleting the file resets the epoch to 0, and as
+  later logouts raise it again, any not-yet-expired (24 hours) token minted
+  under an epoch up to the old value is accepted again; a restored backup
+  accepts tokens of the backup's epoch. If the file was deleted or restored,
+  rotate `JWT_SECRET` as well (every session ends at the restart).
 - **Everyone was logged out at once:** a logout or a password change in any
   browser ends every session, by design (see above). After an upgrade from a
   version without the session epoch, every admin logs in once.
@@ -735,7 +738,9 @@ the `docker compose up` that starts the stack.
   `epoch` that is not a non-negative integer), and the server log names the file and the reason. The file is
   never overwritten or treated as empty; repair it from a backup or remove it
   (removing `tokens.json` drops every UI-created token, removing `password.json`
-  restores the env password) and retry. The data directory must be writable by
+  restores the env password) and retry. Removing or restoring `password.json`
+  lowers the session epoch, which can make ended session tokens valid again
+  (see "Lost admin password"): rotate `JWT_SECRET` afterwards. The data directory must be writable by
   the server user, because files are replaced by rename.
 - **Docker widget or docker log source empty without an agent:** only
   `docker-compose.traefik.yml` mounts the Docker socket; `docker-compose.yml`
