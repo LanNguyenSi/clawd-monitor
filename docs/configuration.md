@@ -403,13 +403,98 @@ failed checks in a row mark the container `unhealthy`; failures during the 20 s
 start to the "ready" log line and the first healthy status came 6 s after
 `up -d` on a development machine, so 20 s leaves room for a slow host.
 
-- **Nothing restarts an unhealthy container.** `restart: unless-stopped` acts
-  on process exit only, and neither Docker nor Compose restarts a container
+- **Nothing restarts an unhealthy container on its own.** `restart: unless-stopped`
+  acts on process exit only, and neither Docker nor Compose restarts a container
   because its healthcheck fails. Measured with the process frozen
   (`SIGSTOP`): `unhealthy` after about 100 s (three failed checks, 30 s apart),
   `RestartCount` stayed 0 and `docker ps` showed `Up ... (unhealthy)`. Find it
-  with `docker ps --filter health=unhealthy` and restart it with
-  `docker restart <container>`.
+  with `docker ps --filter health=unhealthy` and restart it by hand with
+  `docker restart <container>`. To have an unhealthy container of this stack
+  restarted from the host instead, set up a host systemd timer as below. The
+  timer and its oneshot service run on the host, as root, through the host's
+  Docker CLI: nothing in the stack is given the Docker socket, no sidecar
+  container is added, and neither compose file changes. The steps below are an
+  instruction and an expectation to check on your own host, not a result
+  measured here.
+
+  1. Find this stack's compose project name. Every container Docker started
+     through Compose carries the project in a label:
+
+     ```sh
+     docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' <container>
+     ```
+
+     `docker compose ls` lists the same names in its first column. The name
+     defaults to the lower-cased directory of the compose file unless a `-p`
+     flag or a top-level `name:` in the compose file set it. Substitute that
+     name for `<project>` in the units below; `<project>` is a placeholder, not
+     a real name.
+
+  2. Create the oneshot service, for example
+     `/etc/systemd/system/clawd-monitor-autoheal.service`. Its `ExecStart`
+     lists the containers of this one project that are currently `unhealthy`
+     and restarts them; both filters must match, so only this stack is
+     touched, and `xargs -r` runs nothing when the list is empty. The filter
+     selects by project, so when other services share the compose project
+     (a relay or a proxy started from the same project), every unhealthy one
+     of them is restarted too; add
+     `--filter label=com.docker.compose.service=<service>` to restrict it to
+     one service:
+
+     ```ini
+     [Unit]
+     Description=Restart unhealthy clawd-monitor containers
+
+     [Service]
+     Type=oneshot
+     ExecStart=/bin/sh -c 'docker ps -q --filter health=unhealthy --filter label=com.docker.compose.project=<project> | xargs -r docker restart'
+     ```
+
+  3. Create the timer, `/etc/systemd/system/clawd-monitor-autoheal.timer`.
+     `OnBootSec=2min` skips the first checks of a cold start, `OnUnitActiveSec=1min`
+     repeats one minute after each run, and `WantedBy=timers.target` lets
+     `systemctl enable` start it at boot:
+
+     ```ini
+     [Unit]
+     Description=Restart unhealthy clawd-monitor containers every minute
+
+     [Timer]
+     OnBootSec=2min
+     OnUnitActiveSec=1min
+     Unit=clawd-monitor-autoheal.service
+
+     [Install]
+     WantedBy=timers.target
+     ```
+
+     One minute is a fit for this healthcheck: a container needs about 100 s of
+     failing checks before it turns `unhealthy` (three failed checks, 30 s
+     apart), so a one-minute timer restarts it within about one more minute. A
+     container that is still `starting` is never matched, because
+     `--filter health=unhealthy` selects only the `unhealthy` state.
+
+  4. Start the timer: `systemctl daemon-reload` to pick up the new unit files,
+     then `systemctl enable --now clawd-monitor-autoheal.timer`.
+
+  5. Check that it runs: `systemctl list-timers clawd-monitor-autoheal.timer`
+     shows the next and last run, and `journalctl -u clawd-monitor-autoheal.service`
+     shows the output of each run. The timer has no backoff or cap: a
+     container that turns `unhealthy` again after every restart (a
+     configuration error, for example) is restarted about once a minute, so
+     look for repeated restarts in that journal.
+
+  To verify the whole path on your host, use the `SIGSTOP` experiment already
+  described: freeze the process with `docker kill --signal=SIGSTOP <container>`,
+  wait until `docker ps` shows the container `(unhealthy)` (about 100 s), then
+  after the next timer run `docker inspect -f '{{ .State.StartedAt }}' <container>`
+  shows a later start time. `docker restart` stops a frozen process with SIGKILL
+  once its stop timeout expires, so the restart completes on its own. Watch the
+  timer for a while to confirm the behaviour you expect; it is not something
+  measured here.
+
+  To stop it: `systemctl disable --now clawd-monitor-autoheal.timer`, remove
+  both unit files, then `systemctl daemon-reload`.
 - **Traefik stops routing to it.** Traefik's Docker provider skips a container
   whose health status is not `healthy` (and one that is still `starting`),
   unless the provider is configured with `allowEmptyServices`: the log message
