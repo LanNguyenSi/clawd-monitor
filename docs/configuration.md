@@ -180,8 +180,16 @@ that does not refuse it) accepts any password that starts with the same first
 at most 72 bytes.
 
 A successful login sets a session cookie holding a JWT that is valid for 24
-hours. The flowchart shows the same order and where a Settings change is
-stored. Every attempt first passes the [login rate limit](#login-rate-limit).
+hours. Logging out and changing the password end every session in every
+browser at once, not only the one that acted: `password.json` keeps a session
+epoch that both raise by one, and a token is accepted only while the epoch it
+was minted under is still the stored one. A logout counts only with a valid
+session; a request without one only clears its cookie. A live stream (logs,
+metrics) that is already open is not cut when its session ends. Tokens issued
+before this behaviour existed carry no epoch and are refused, so every admin
+logs in once after the upgrade. The flowchart shows the same order and where a Settings
+change is stored. Every attempt first passes the
+[login rate limit](#login-rate-limit).
 
 ```mermaid
 flowchart TD
@@ -709,17 +717,30 @@ the `docker compose up` that starts the stack.
   table is full of locked-out clients (a flood); an address you logged in from
   in the last 14 days still gets one attempt per 10 seconds, any other address
   waits for the flood's entries to expire (up to 15 minutes) or for a restart.
-- **Lost admin password:** delete `password.json` from the data directory
-  (`CLAWD_MONITOR_DATA_DIR`, the data volume under Docker Compose); the env
-  password applies again on the next login.
+- **Lost admin password:** remove only the `hash` key from `password.json` in
+  the data directory (`CLAWD_MONITOR_DATA_DIR`, the data volume under Docker
+  Compose) and keep `epoch`; the env password applies again on the next login
+  and every ended session stays ended. Do not delete the file or restore an
+  older copy of it: the file holds the session epoch, and a lower epoch makes
+  ended tokens valid again. Deleting the file resets the epoch to 0, and as
+  later logouts raise it again, any not-yet-expired (24 hours) token minted
+  under an epoch up to the old value is accepted again; a restored backup
+  accepts tokens of the backup's epoch. If the file was deleted or restored,
+  rotate `JWT_SECRET` as well (every session ends at the restart).
+- **Everyone was logged out at once:** a logout or a password change in any
+  browser ends every session, by design (see above). After an upgrade from a
+  version without the session epoch, every admin logs in once.
 - **Agents all report `Invalid token`, or Settings and login answer 500
   (`Token store unavailable`, `Password store unavailable`):** `tokens.json` or
   `password.json` in the data directory exists but is empty, not valid JSON,
   unreadable or of the wrong shape (for example a token entry without a string
-  `id`, `name`, `tokenHash` or `createdAt`, or an empty password hash), and the server log names the file and the reason. The file is
+  `id`, `name`, `tokenHash` or `createdAt`, an empty password hash, or an
+  `epoch` that is not a non-negative integer), and the server log names the file and the reason. The file is
   never overwritten or treated as empty; repair it from a backup or remove it
   (removing `tokens.json` drops every UI-created token, removing `password.json`
-  restores the env password) and retry. The data directory must be writable by
+  restores the env password) and retry. Removing or restoring `password.json`
+  lowers the session epoch, which can make ended session tokens valid again
+  (see "Lost admin password"): rotate `JWT_SECRET` afterwards. The data directory must be writable by
   the server user, because files are replaced by rename.
 - **Docker widget or docker log source empty without an agent:** only
   `docker-compose.traefik.yml` mounts the Docker socket; `docker-compose.yml`

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
-import { generateToken, isAuthenticated } from '@/lib/auth'
-import { readPasswordConfig, type PasswordConfig } from '@/lib/data-store'
+import { decodeSessionToken, extractToken, generateToken, isAuthenticated } from '@/lib/auth'
+import { bumpSessionEpoch, readPasswordConfig, type PasswordConfig } from '@/lib/data-store'
 import { getClientKeys, getTrustedProxyHops } from '@/lib/client-ip'
 import { AUTH_BODY_MAX_BYTES, readCappedJson } from '@/lib/capped-json'
 import { loginRateLimiter } from '@/lib/login-rate-limit'
@@ -85,7 +85,9 @@ export async function POST(req: NextRequest) {
   // Only here, after the password was verified: this key keeps a way in while a flood fills the limiter.
   loginRateLimiter.recordSuccess(client.key, client.parent)
 
-  const token = generateToken({ sub: 'admin' })
+  // The epoch read before the password check: a logout or password change
+  // that lands during it leaves this token on an older epoch, so it is refused.
+  const token = generateToken({ sub: 'admin' }, persisted.epoch ?? 0)
 
   const response = NextResponse.json({ ok: true })
   response.cookies.set('token', token, {
@@ -99,8 +101,7 @@ export async function POST(req: NextRequest) {
   return response
 }
 
-export async function DELETE() {
-  const response = NextResponse.json({ ok: true })
+function clearSessionCookie(response: NextResponse): NextResponse {
   response.cookies.set('token', '', {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
@@ -109,4 +110,22 @@ export async function DELETE() {
     path: '/',
   })
   return response
+}
+
+// Logout ends every session, in every browser, not only this one. Only a token
+// that is valid (signature, expiry, epoch claim) and still on the current epoch
+// raises it: a request without a token, with an invalid or an ended one only
+// clears the cookie, so nobody else can log the admin out of every browser.
+export async function DELETE(req: NextRequest) {
+  const token = extractToken(req)
+  const session = token ? decodeSessionToken(token) : null
+  if (session) {
+    try {
+      bumpSessionEpoch(session.epoch)
+    } catch (err) {
+      console.error(`[auth] Could not end the sessions in the password store: ${err instanceof Error ? err.message : 'unknown error'}`)
+      return clearSessionCookie(NextResponse.json({ error: 'Password store unavailable' }, { status: 500 }))
+    }
+  }
+  return clearSessionCookie(NextResponse.json({ ok: true }))
 }

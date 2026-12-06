@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import bcrypt from 'bcryptjs'
+import jwt from 'jsonwebtoken'
 
 vi.mock('@/lib/data-store', () => ({ readPasswordConfig: vi.fn(() => ({})) }))
 vi.mock('@/lib/secure-compare', async (importOriginal) => {
@@ -148,6 +149,48 @@ describe('limit and lockout', () => {
     expect(statuses.filter((s) => s === 401)).toHaveLength(5)
     expect(statuses.filter((s) => s === 429)).toHaveLength(7)
     expect(compareMock).toHaveBeenCalledTimes(5)
+  })
+})
+
+describe('the session epoch the token is minted with', () => {
+  // The password store is mocked here, so these pin which stored value reaches
+  // the claim: the epoch read from the store, 0 when the key is absent.
+  const epochOf = async (res: Response) => {
+    const token = (res as unknown as { cookies: { get(k: string): { value: string } | undefined } }).cookies.get('token')?.value
+    return (jwt.decode(token!) as { epoch?: unknown }).epoch
+  }
+
+  it.each([
+    ['an empty store', {}, 0],
+    ['epoch 0', { epoch: 0 }, 0],
+    ['epoch 4 and no hash (env password in effect)', { epoch: 4 }, 4],
+  ])('env password, %s: the claim is %i', async (_name, stored, expected) => {
+    // a hash in the store would take precedence over the env password: this case has none
+    storeMock.mockReturnValue(stored)
+    const res = await POST(login('correct-horse'))
+    expect(res.status).toBe(200)
+    expect(await epochOf(res)).toBe(expected)
+  })
+
+  it('stored hash with epoch 7: the claim is 7', async () => {
+    storeMock.mockReturnValue({ hash: await bcrypt.hash('stored-pass', BCRYPT_COST), epoch: 7 })
+    const res = await POST(login('stored-pass'))
+    expect(res.status).toBe(200)
+    expect(await epochOf(res)).toBe(7)
+  })
+
+  it('stored hash without epoch: the claim is 0', async () => {
+    storeMock.mockReturnValue({ hash: await bcrypt.hash('stored-pass', BCRYPT_COST) })
+    expect(await epochOf(await POST(login('stored-pass')))).toBe(0)
+  })
+
+  it('takes the epoch read before the password check, not one that changed during it', async () => {
+    storeMock.mockReturnValue({ hash: await bcrypt.hash('stored-pass', BCRYPT_COST), epoch: 2 })
+    compareMock.mockImplementation(async () => {
+      storeMock.mockReturnValue({ hash: 'x', epoch: 3 }) // a logout lands while bcrypt runs
+      return true
+    })
+    expect(await epochOf(await POST(login('stored-pass')))).toBe(2)
   })
 })
 

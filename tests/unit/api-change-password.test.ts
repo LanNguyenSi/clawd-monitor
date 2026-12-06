@@ -66,6 +66,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
   vi.resetModules()
   fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -267,5 +268,185 @@ describe('POST /api/auth/change-password', () => {
     authMock.mockReturnValue(true)
     const res = await POST(makeRequest({ currentPassword: 'notadmin', newPassword: 'newpassword', confirmPassword: 'newpassword' }))
     expect(res.status).toBe(401)
+  })
+})
+
+type HashFn = (s: string, salt: string | number, cb?: (err: Error | null, hash: string) => void) => Promise<string>
+
+/**
+ * A bcrypt.hash replacement for the route's own cost-12 call: it runs `inBetween`
+ * first (something that lands in the file while the route is still hashing),
+ * then hashes at the test cost. bcryptjs calls bcrypt.hash again from inside
+ * (with a ready salt and a callback), and that call must reach the real one.
+ */
+function duringHash(realHash: HashFn, inBetween: () => Promise<void>) {
+  return async (s: string, salt: string | number, cb?: (err: Error | null, hash: string) => void) => {
+    if (typeof cb === 'function' || typeof salt === 'string') return realHash(s, salt, cb) as Promise<string>
+    await inBetween()
+    return realHash(s, bcrypt.genSaltSync(TEST_BCRYPT_COST))
+  }
+}
+
+describe('session epoch on a password change', () => {
+  const body = { currentPassword: 'oldpass', newPassword: 'newpassword', confirmPassword: 'newpassword' }
+  const passwordFile = () => path.join(tmpDir, 'password.json')
+  const rawFile = () => fs.readFileSync(passwordFile(), 'utf-8')
+  const storedJson = () => JSON.parse(rawFile()) as Record<string, unknown>
+
+  beforeEach(() => {
+    authMock.mockReturnValue(true)
+  })
+
+  it('writes the new hash and epoch + 1 in one file, and nothing else', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST) })
+    const res = await POST(makeRequest(body))
+    expect(res.status).toBe(200)
+    expect(Object.keys(storedJson()).sort()).toEqual(['epoch', 'hash'])
+    expect(storedJson().epoch).toBe(1)
+    await expect(bcrypt.compare('newpassword', storedJson().hash as string)).resolves.toBe(true)
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  it('keeps the increment of an existing epoch: 3 becomes 4, not 1', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 3 })
+    expect((await POST(makeRequest(body))).status).toBe(200)
+    expect(readPasswordConfig().epoch).toBe(4)
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  it('with the env password and no password.json, creates the file with hash and epoch 1', async () => {
+    vi.stubEnv('ADMIN_PASSWORD', 'oldpass')
+    vi.resetModules()
+    const routeMod = await import('@/app/api/auth/change-password/route')
+    const res = await routeMod.POST(makeRequest(body))
+    expect(res.status).toBe(200)
+    expect(Object.keys(storedJson()).sort()).toEqual(['epoch', 'hash'])
+    expect(storedJson().epoch).toBe(1)
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  it('ends the sessions: a token captured before is refused, one minted after is accepted', async () => {
+    vi.stubEnv('JWT_SECRET', 'test-secret-test-secret-test-secret')
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 2 })
+    const real = await vi.importActual<typeof import('@/lib/auth')>('@/lib/auth')
+    const captured = real.generateToken({ sub: 'admin' })
+    expect(real.verifyToken(captured)).not.toBeNull()
+
+    expect((await POST(makeRequest(body))).status).toBe(200)
+
+    expect(real.verifyToken(captured)).toBeNull()
+    const fresh = real.generateToken({ sub: 'admin' })
+    expect(real.verifyToken(fresh)?.epoch).toBe(3)
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  it('leaves the file as it was on a wrong current password', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 5 })
+    const before = rawFile()
+    const res = await POST(makeRequest({ ...body, currentPassword: 'wrongpass' }))
+    expect(res.status).toBe(401)
+    expect(rawFile()).toBe(before)
+  })
+
+  it('leaves the file as it was on every validation error', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 5 })
+    const before = rawFile()
+    for (const bad of [
+      { ...body, newPassword: undefined },
+      { ...body, currentPassword: undefined },
+      { ...body, confirmPassword: undefined },
+      { ...body, newPassword: 'short', confirmPassword: 'short' },
+      { ...body, newPassword: 'a'.repeat(73), confirmPassword: 'a'.repeat(73) },
+      { ...body, confirmPassword: 'different' },
+      'not json',
+    ]) {
+      const res = await POST(makeRequest(bad))
+      expect(res.status).toBe(400)
+      expect(rawFile()).toBe(before)
+    }
+  })
+
+  it('answers 401 and leaves the file as it was when the session is not valid', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 5 })
+    const before = rawFile()
+    authMock.mockReturnValue(false)
+    expect((await POST(makeRequest(body))).status).toBe(401)
+    expect(rawFile()).toBe(before)
+  })
+
+  it('leaves the file as it was when the attempt limit answers 429, even with the right password', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 5 })
+    const before = rawFile()
+    for (let i = 0; i < 5; i++) {
+      expect((await POST(makeRequest({ ...body, currentPassword: 'wrongpass' }))).status).toBe(401)
+    }
+    expect((await POST(makeRequest(body))).status).toBe(429)
+    expect(rawFile()).toBe(before)
+  })
+
+  it('raises the epoch from the file as it is after the hash, not from the read before it', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 1 })
+    const realHash = bcrypt.hash.bind(bcrypt) as unknown as HashFn
+    // another change lands while this one is still hashing
+    let landed = 0
+    vi.spyOn(bcrypt, 'hash').mockImplementation(duringHash(realHash, async () => {
+      landed++
+      writePasswordConfig({ hash: await realHash('interleaved', bcrypt.genSaltSync(TEST_BCRYPT_COST)), epoch: 8 })
+    }) as unknown as typeof bcrypt.hash)
+    const res = await POST(makeRequest(body))
+    expect(landed).toBe(1)
+    expect(res.status).toBe(200)
+    expect(readPasswordConfig().epoch).toBe(9)
+    await expect(bcrypt.compare('newpassword', readPasswordConfig().hash!)).resolves.toBe(true)
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  it('answers 500 and leaves the file untouched when it became unusable while hashing', async () => {
+    writePasswordConfig({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST) })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const realHash = bcrypt.hash.bind(bcrypt) as unknown as HashFn
+    const damaged = '{"hash":"$2b$12$tru'
+    let landed = 0
+    vi.spyOn(bcrypt, 'hash').mockImplementation(duringHash(realHash, async () => {
+      landed++
+      fs.writeFileSync(passwordFile(), damaged)
+    }) as unknown as typeof bcrypt.hash)
+    const res = await POST(makeRequest(body))
+    expect(landed).toBe(1)
+    expect(res.status).toBe(500)
+    expect((await res.json()).error).toBe('Password store unavailable')
+    expect(String(error.mock.calls[0][0])).toContain('password.json')
+    expect(rawFile()).toBe(damaged)
+    error.mockRestore()
+  }, ROUTE_HASH_TIMEOUT_MS)
+
+  describe('a write that fails', () => {
+    // the rename of the new password.json fails; whatever is thrown, the answer
+    // is 500, the old file stays, and no temp file is left behind
+    it.each([
+      ['an Error', () => Object.assign(new Error('EACCES: denied'), { code: 'EACCES' }), 'EACCES'],
+      ['something that is not an Error', () => 'boom', 'unknown error'],
+    ])('answers 500 and keeps the old file when the rename throws %s', async (_name, thrown, logged) => {
+      const before = JSON.stringify({ hash: await bcrypt.hash('oldpass', TEST_BCRYPT_COST), epoch: 2 })
+      fs.writeFileSync(passwordFile(), before)
+      vi.doMock('fs', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('fs')>()
+        const wrapped = {
+          ...actual,
+          renameSync: ((from: string, to: string) => {
+            if (String(to).endsWith('password.json')) throw thrown()
+            return actual.renameSync(from, to)
+          }) as typeof actual.renameSync,
+        }
+        return { ...wrapped, default: wrapped }
+      })
+      vi.resetModules()
+      const routeMod = await import('@/app/api/auth/change-password/route')
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const res = await routeMod.POST(makeRequest(body))
+
+      vi.doUnmock('fs')
+      expect(res.status).toBe(500)
+      expect((await res.json()).error).toBe('Password store unavailable')
+      expect(String(error.mock.calls[0][0])).toContain(logged)
+      expect(rawFile()).toBe(before)
+      expect(fs.readdirSync(tmpDir)).toEqual(['password.json'])
+    }, ROUTE_HASH_TIMEOUT_MS)
   })
 })

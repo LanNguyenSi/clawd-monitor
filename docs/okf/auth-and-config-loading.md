@@ -3,7 +3,7 @@ type: module
 title: Auth and config loading across the two module graphs
 description: Admin password precedence, the login rate limit and its client key (TRUSTED_PROXY_HOPS), the password.json and tokens.json data files, JWT cookie flags and lifetime, the production startup check, and how the custom server loads .env files before its modules read the environment, while the compiled route graph reads its own variables later.
 tags: [auth, config, env, jwt, startup, rate-limit]
-timestamp: 2026-12-04T07:48:10Z
+timestamp: 2026-12-06T09:43:55Z
 sources:
   - server.ts
   - tsconfig.server.json
@@ -133,8 +133,9 @@ directory (not only the file) must be writable. The caller's default is
 returned only when the file is missing
 (`src/lib/data-store.ts:44#"return defaultValue"`). A file that exists but is
 empty, not valid JSON, of the wrong shape (`tokens.json` not an array of objects with string `id`,
-`name`, `tokenHash` and `createdAt`; `password.json` not an object, or a `hash`
-that is empty or not a string) or unreadable (EACCES, EISDIR) throws a
+`name`, `tokenHash` and `createdAt`; `password.json` not an object, a `hash`
+that is empty or not a string, or an `epoch` that is not a non-negative
+integer) or unreadable (EACCES, EISDIR) throws a
 `DataFileError` and is left untouched
 (`src/lib/data-store.ts:45#"throw new DataFileError"`). Every caller that
 rewrites a file reads it first, so nothing is written over a damaged store:
@@ -145,11 +146,17 @@ unusable. The agent handshake refuses a throwing read retryably (close 1013, no
 `auth_error`) and logs the reason, for a persisted token and for a static
 `AGENT_TOKENS` token alike; only a missing file is a plain invalid token
 (see agent-registry-lifecycle). The operator repairs or
-removes the file; removing `password.json` restores the env password, removing
+removes the file; removing `password.json` restores the env password and
+resets the session epoch to 0, so not-yet-expired tokens of an epoch up to the
+old value can become valid again (see Session JWT and cookie), removing
 `tokens.json` drops every UI-created token.
 
-- `password.json` holds `{hash}` once the password was changed in the UI
-  (`src/lib/data-store.ts:148#"'password.json'"`).
+- `password.json` holds `{hash, epoch}`: the bcrypt hash once the password was
+  changed in the UI, and the session epoch (absent means 0) that a logout or a
+  password change raises
+  (`src/lib/data-store.ts:154#"'password.json'"`). With an env password and no
+  UI change it can hold only `{epoch}`: the login checks the persisted `hash`
+  first, so the env password stays in effect.
 - `tokens.json` holds the agent tokens created in the settings UI, each as
   a bcrypt hash with cost 10
   (`src/app/api/settings/tokens/route.ts:46#"bcrypt.hash(rawToken, 10)"`);
@@ -189,8 +196,13 @@ and the plain and dev-default comparisons also go through `safeEqual`. In
 production the startup check exits when neither `ADMIN_PASSWORD` nor
 `ADMIN_PASSWORD_HASH` is set (`server.ts:23-25#"process.exit(1)"`), so this
 fallback is reached only in development. The check sits behind its own limiter
-instance, described below. It stores a bcrypt hash with cost 12
-(`src/app/api/auth/change-password/route.ts:89#"writePasswordConfig({ hash: newHash })"`).
+instance, described below. It stores a bcrypt hash with cost 12 and raises the
+session epoch by one in the same write, so every session ends, the one that
+made the change included. After the hash (which takes a while) it reads
+`password.json` again and writes `{...fresh, hash, epoch: fresh.epoch + 1}`
+(`src/app/api/auth/change-password/route.ts:94#"epoch: (fresh.epoch ?? 0) + 1"`);
+a file that turned unusable meanwhile answers 500 `Password store unavailable`
+and is not written. A failed change (400, 401, 429) leaves the epoch as it was.
 
 ## Login rate limit
 
@@ -276,28 +288,52 @@ which wins over `.env` and `.env.runtime`.
 
 ## Session JWT and cookie
 
-- The token is a JWT with `sub: 'admin'`
-  (`src/app/api/auth/route.ts:88#"generateToken({ sub: 'admin' })"`), signed
-  with `JWT_SECRET` and valid for 24 hours
-  (`src/lib/auth.ts:52-53#"expiresIn: JWT_EXPIRES"`).
+- The token is a JWT with `sub: 'admin'` and an integer `epoch` claim, the
+  session epoch read from `password.json` before the password check
+  (`src/app/api/auth/route.ts:90#"generateToken({ sub: 'admin' }, persisted.epoch ?? 0)"`),
+  signed with `JWT_SECRET` and valid for 24 hours
+  (`src/lib/auth.ts:63#"expiresIn: JWT_EXPIRES"`). Login writes nothing.
+- A token is accepted only while its `epoch` claim equals the epoch stored in
+  `password.json` (no file or no `epoch` key means 0). `verifyToken` reads the
+  file on every call (no cache, so an edit or a restore applies at once). A
+  token without the claim, or with one that is not a non-negative safe
+  integer, is refused
+  (`src/lib/auth.ts:69#"export function decodeSessionToken"`), and so is every
+  token while the file is unusable: a `DataFileError` makes the check fail
+  closed, never throw
+  (`src/lib/auth.ts:84#"export function verifyToken"`). Tokens issued
+  before the epoch existed carry no claim, so they were refused once at
+  deploy. Agent WebSocket tokens (`tokens.json`) are not session tokens and
+  are not affected. An already open SSE stream is not cut when its session ends.
 - The secret is read on first use and cached for the life of the process
-  (`src/lib/auth.ts:25#"if (_jwtSecret) return _jwtSecret"`). One rule,
-  `jwtSecretProblem()` (`src/lib/auth.ts:13#"export function jwtSecretProblem"`),
+  (`src/lib/auth.ts:28#"if (_jwtSecret) return _jwtSecret"`). One rule,
+  `jwtSecretProblem()` (`src/lib/auth.ts:16#"export function jwtSecretProblem"`),
   shared with the startup check: absent, empty or whitespace-only is
   required; otherwise the raw length must be at least 32 characters, and the
   message never contains the secret. A secret failing the rule makes signing
   throw in production with that message and verification return no session
-  (`src/lib/auth.ts:27-30#"throw new Error"`) and the startup check exit 1;
+  (`src/lib/auth.ts:33#"throw new Error"`) and the startup check exit 1;
   in development a too-short secret is used
   with a warning, and a missing one falls back to a hard-coded dev secret
-  (`src/lib/auth.ts:37-39#"return _jwtSecret"`).
+  (`src/lib/auth.ts:40-42#"return _jwtSecret"`).
 - Login sets the cookie `token`: `httpOnly`, `secure` only when
   `NODE_ENV=production`, `sameSite: 'lax'`, `maxAge` 24 hours, `path: '/'`
-  (`src/app/api/auth/route.ts:96#"path: '/'"`). `DELETE /api/auth`
-  overwrites it with `maxAge: 0`
-  (`src/app/api/auth/route.ts:108#"maxAge: 0"`).
+  (`src/app/api/auth/route.ts:98#"path: '/'"`). `DELETE /api/auth`
+  overwrites it with `maxAge: 0` on every call
+  (`src/app/api/auth/route.ts:109#"maxAge: 0"`) and, when the request carries
+  a token whose signature, expiry and `epoch` claim are valid and whose epoch is
+  still the stored one (the `Authorization: Bearer` header first, else the
+  cookie), raises the stored epoch by one, which ends every session in every
+  browser (`src/app/api/auth/route.ts:124#"bumpSessionEpoch(session.epoch)"`).
+  The comparison and the write are one synchronous step
+  (`src/lib/data-store.ts:185#"export function bumpSessionEpoch"`); with no
+  file it creates `{epoch: 1}` and keeps the env password in effect. A request
+  with no token, an invalid token or a token of an ended epoch only clears the
+  cookie, so a stranger cannot log the admin out everywhere. A valid token and
+  a store that cannot be read or written answer 500 `Password store
+  unavailable` (cookie still cleared, file untouched).
 - `extractToken()` takes an `Authorization: Bearer` header first, then the
-  cookie (`src/lib/auth.ts:64-73#"if (cookie) return cookie.value"`).
+  cookie (`src/lib/auth.ts:95-104#"if (cookie) return cookie.value"`).
 
 `src/middleware.ts` only sets the per-request Content-Security-Policy and
 nonce and does no authentication. Every API route handler gates on
@@ -307,7 +343,8 @@ and the `/api/auth` handlers: `GET` only reports whether the request is
 authenticated (`src/app/api/auth/route.ts:10-11#"isAuthenticated(req)"`),
 `POST` logs in
 (`src/app/api/auth/route.ts:21#"export async function POST"`), and `DELETE`
-clears the cookie (`src/app/api/auth/route.ts:102#"export async function DELETE"`).
+clears the cookie and, for a valid session, ends every session
+(`src/app/api/auth/route.ts:119#"export async function DELETE"`).
 The dashboard page calls `GET /api/auth` from the browser and redirects to
 `/login` when the response is not OK
 (`src/app/dashboard/page.tsx:36-38#"router.replace('/login')"`) or reports
@@ -316,7 +353,7 @@ no session (`src/app/dashboard/page.tsx:42-44#"router.replace('/login')"`).
 ## Key files
 
 - `server.ts`, startup check, Next.js bootstrap, WebSocket upgrade.
-- `src/lib/auth.ts`, JWT sign, verify, extract.
+- `src/lib/auth.ts`, JWT sign, verify (signature, expiry, session epoch), extract.
 - `src/lib/data-store.ts`, `password.json` and `tokens.json`.
 - `src/app/api/auth/route.ts`, login, session probe, logout.
 - `src/lib/login-rate-limit.ts`, `src/lib/client-ip.ts`, `src/lib/secure-compare.ts`,
