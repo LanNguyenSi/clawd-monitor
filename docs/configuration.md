@@ -434,7 +434,12 @@ start to the "ready" log line and the first healthy status came 6 s after
      `/etc/systemd/system/clawd-monitor-autoheal.service`. Its `ExecStart`
      lists the containers of this one project that are currently `unhealthy`
      and restarts them; both filters must match, so only this stack is
-     touched, and `xargs -r` runs nothing when the list is empty:
+     touched, and `xargs -r` runs nothing when the list is empty. The filter
+     selects by project, so when other services share the compose project
+     (a relay or a proxy started from the same project), every unhealthy one
+     of them is restarted too; add
+     `--filter label=com.docker.compose.service=<service>` to restrict it to
+     one service:
 
      ```ini
      [Unit]
@@ -474,7 +479,10 @@ start to the "ready" log line and the first healthy status came 6 s after
 
   5. Check that it runs: `systemctl list-timers clawd-monitor-autoheal.timer`
      shows the next and last run, and `journalctl -u clawd-monitor-autoheal.service`
-     shows the output of each run.
+     shows the output of each run. The timer has no backoff or cap: a
+     container that turns `unhealthy` again after every restart (a
+     configuration error, for example) is restarted about once a minute, so
+     look for repeated restarts in that journal.
 
   To verify the whole path on your host, use the `SIGSTOP` experiment already
   described: freeze the process with `docker kill --signal=SIGSTOP <container>`,
