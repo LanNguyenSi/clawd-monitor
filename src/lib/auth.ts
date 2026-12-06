@@ -1,5 +1,8 @@
 import jwt from 'jsonwebtoken'
 import type { NextRequest } from 'next/server'
+// No `@/` alias and no `.js` suffix: server.ts (run by tsx and compiled by tsc)
+// and the Next.js bundle both load this module, and only this form resolves in both.
+import { readPasswordConfig } from './data-store'
 
 const JWT_EXPIRES = '24h'
 
@@ -45,20 +48,48 @@ function getJwtSecret(): string {
 
 export interface TokenPayload {
   sub: string
+  /** Session epoch the token was minted under (see PasswordConfig.epoch). */
+  epoch: number
   iat?: number
   exp?: number
 }
 
-export function generateToken(payload: Omit<TokenPayload, 'iat' | 'exp'>): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: JWT_EXPIRES })
+// The epoch is part of the signed payload. Without `epoch` the current one is
+// read from password.json (throws DataFileError when the store is unusable).
+export function generateToken(
+  payload: Omit<TokenPayload, 'iat' | 'exp' | 'epoch'>,
+  epoch: number = readPasswordConfig().epoch ?? 0,
+): string {
+  return jwt.sign({ ...payload, epoch }, getJwtSecret(), { expiresIn: JWT_EXPIRES })
 }
 
-export function verifyToken(token: string): TokenPayload | null {
+// Signature, expiry and the shape of the epoch claim; the store is not
+// consulted. A token without the claim, or with one that is not a
+// non-negative integer, is refused here.
+export function decodeSessionToken(token: string): TokenPayload | null {
   try {
-    return jwt.verify(token, getJwtSecret()) as TokenPayload
+    const payload = jwt.verify(token, getJwtSecret())
+    if (payload === null || typeof payload !== 'object') return null
+    const epoch = (payload as { epoch?: unknown }).epoch
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) return null
+    return payload as TokenPayload
   } catch {
     return null
   }
+}
+
+// A token is accepted only while its epoch equals the stored one. The store is
+// read on every call (the file is tiny, one process serves it, and an edit or
+// a restore is seen at once). An unusable store refuses every token.
+export function verifyToken(token: string): TokenPayload | null {
+  const payload = decodeSessionToken(token)
+  if (payload === null) return null
+  try {
+    if (payload.epoch !== (readPasswordConfig().epoch ?? 0)) return null
+  } catch {
+    return null
+  }
+  return payload
 }
 
 export function extractToken(req: NextRequest): string | null {

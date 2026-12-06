@@ -245,6 +245,70 @@ describe('readDataFile – missing, empty, invalid, valid and unreadable files',
     expect(mod.readTokens()).toEqual([])
     expect(mod.readPasswordConfig()).toEqual({ hash: 'h' })
   })
+
+  it('password.json epoch must be absent or a non-negative safe integer: anything else throws naming the file', () => {
+    for (const body of [
+      '{"epoch":"1"}', '{"epoch":-1}', '{"epoch":1.5}', '{"epoch":null}', '{"epoch":true}',
+      '{"epoch":[]}', '{"epoch":{}}', '{"hash":"h","epoch":"0"}', '{"epoch":1e300}',
+    ]) {
+      fs.writeFileSync(file('password.json'), body)
+      expect(() => mod.readPasswordConfig(), body).toThrow(/password\.json.*epoch is not a non-negative integer/)
+      expect(fs.readFileSync(file('password.json'), 'utf-8')).toBe(body)
+    }
+  })
+
+  it('password.json epoch is returned when valid, with or without a hash', () => {
+    for (const [body, expected] of [
+      ['{"epoch":0}', { epoch: 0 }],
+      ['{"epoch":7}', { epoch: 7 }],
+      ['{"hash":"h","epoch":3}', { hash: 'h', epoch: 3 }],
+      ['{"epoch":1.0}', { epoch: 1 }],
+    ] as const) {
+      fs.writeFileSync(file('password.json'), body)
+      expect(mod.readPasswordConfig(), body).toEqual(expected)
+    }
+  })
+
+  it('bumpSessionEpoch raises the epoch by one and keeps the hash', () => {
+    fs.writeFileSync(file('password.json'), '{"hash":"h","epoch":3}')
+    expect(mod.bumpSessionEpoch()).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ hash: 'h', epoch: 4 })
+  })
+
+  it('bumpSessionEpoch on no file creates one holding only the epoch', () => {
+    expect(mod.bumpSessionEpoch()).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ epoch: 1 })
+  })
+
+  it('bumpSessionEpoch on a file without epoch treats it as 0', () => {
+    fs.writeFileSync(file('password.json'), '{"hash":"h"}')
+    mod.bumpSessionEpoch()
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ hash: 'h', epoch: 1 })
+  })
+
+  it('bumpSessionEpoch with an expected epoch writes only when it still matches', () => {
+    fs.writeFileSync(file('password.json'), '{"hash":"h","epoch":2}')
+    expect(mod.bumpSessionEpoch(1)).toBe(false)
+    expect(mod.bumpSessionEpoch(3)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ hash: 'h', epoch: 2 })
+    expect(mod.bumpSessionEpoch(2)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ hash: 'h', epoch: 3 })
+    expect(mod.bumpSessionEpoch(0)).toBe(false)
+  })
+
+  it('bumpSessionEpoch with an expected epoch of 0 matches an absent file and creates it', () => {
+    expect(mod.bumpSessionEpoch(0)).toBe(true)
+    expect(JSON.parse(fs.readFileSync(file('password.json'), 'utf-8'))).toEqual({ epoch: 1 })
+  })
+
+  it('bumpSessionEpoch on an unusable file throws and leaves it untouched', () => {
+    for (const body of ['{ not json', '{"epoch":"1"}', '{"hash":""}']) {
+      fs.writeFileSync(file('password.json'), body)
+      expect(() => mod.bumpSessionEpoch(), body).toThrow(/password\.json/)
+      expect(() => mod.bumpSessionEpoch(0), body).toThrow(/password\.json/)
+      expect(fs.readFileSync(file('password.json'), 'utf-8')).toBe(body)
+    }
+  })
 })
 
 // ── writeDataFile: atomic replace ─────────────────────────────────────────────

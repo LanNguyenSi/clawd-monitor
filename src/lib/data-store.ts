@@ -142,6 +142,12 @@ export function writeTokens(tokens: TokenEntry[]): void {
 // Password management
 export interface PasswordConfig {
   hash?: string
+  /**
+   * Session epoch: a counter that every session token carries. Logout and a
+   * password change raise it by one, which ends every session minted before.
+   * Absent means 0.
+   */
+  epoch?: number
 }
 
 export function readPasswordConfig(): PasswordConfig {
@@ -155,9 +161,31 @@ export function readPasswordConfig(): PasswordConfig {
   if (config.hash !== undefined && (typeof config.hash !== 'string' || config.hash === '')) {
     throw new DataFileError('password.json', 'hash is not a non-empty string')
   }
+  // A damaged epoch must not read as 0: that could make a token of an ended
+  // session valid again.
+  if (config.epoch !== undefined && !(typeof config.epoch === 'number' && Number.isSafeInteger(config.epoch) && config.epoch >= 0)) {
+    throw new DataFileError('password.json', 'epoch is not a non-negative integer')
+  }
   return config
 }
 
 export function writePasswordConfig(config: PasswordConfig): void {
   writeDataFile('password.json', config)
+}
+
+/**
+ * Ends every session by raising the epoch by one and keeping the rest of
+ * password.json (without a file, it creates one holding only the epoch, so an
+ * env-configured password stays in effect). With `expectedEpoch`, nothing is
+ * written unless the stored epoch still equals it, and the result says
+ * whether it was raised. The read, the comparison and the write happen in one
+ * synchronous turn, so no other request interleaves. Throws DataFileError for
+ * an unusable file, or the write error; the file is left as it was.
+ */
+export function bumpSessionEpoch(expectedEpoch?: number): boolean {
+  const current = readPasswordConfig()
+  const epoch = current.epoch ?? 0
+  if (expectedEpoch !== undefined && epoch !== expectedEpoch) return false
+  writePasswordConfig({ ...current, epoch: epoch + 1 })
+  return true
 }

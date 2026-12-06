@@ -84,9 +84,18 @@ export async function POST(req: NextRequest) {
   }
   passwordChangeRateLimiter.reset(client.key, client.parent)
 
-  // Hash and save new password
+  // Hash and save new password. The hash takes a while, so the file is read
+  // again after it: the epoch is raised from what is stored now, not from the
+  // read above, and everything else in the file is kept. The new hash and the
+  // raised epoch go out in one write, which ends every session.
   const newHash = await bcrypt.hash(newPassword, 12)
-  writePasswordConfig({ hash: newHash })
+  try {
+    const fresh = readPasswordConfig()
+    writePasswordConfig({ ...fresh, hash: newHash, epoch: (fresh.epoch ?? 0) + 1 })
+  } catch (err) {
+    console.error(`[auth] Could not write the password store: ${err instanceof Error ? err.message : 'unknown error'}`)
+    return NextResponse.json({ error: 'Password store unavailable' }, { status: 500 })
+  }
 
   return NextResponse.json({ ok: true })
 }

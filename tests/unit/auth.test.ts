@@ -8,6 +8,9 @@
 
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import jwt from 'jsonwebtoken'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import type { NextRequest } from 'next/server'
 
 const JWT_SECRET = 'test-jwt-secret-for-auth-unit-tests'
@@ -34,12 +37,22 @@ function mockReq(opts: { authHeader?: string; cookieToken?: string }): NextReque
 
 // ── module-under-test (loaded with controlled JWT_SECRET) ─────────────────────
 
-let generateToken: (payload: { sub: string }) => string
-let verifyToken: (token: string) => { sub: string; iat?: number; exp?: number } | null
+let generateToken: (payload: { sub: string }, epoch?: number) => string
+let verifyToken: (token: string) => { sub: string; epoch: number; iat?: number; exp?: number } | null
 let extractToken: (req: NextRequest) => string | null
 let isAuthenticated: (req: NextRequest) => boolean
+let decodeSessionToken: (token: string) => { sub: string; epoch: number } | null
+
+// The session epoch lives in password.json of the data directory. DATA_DIR is a
+// module-level const of data-store, so it is stubbed before every fresh import.
+let dataDir: string
+const passwordFile = () => path.join(dataDir, 'password.json')
+const writePasswordFile = (body: unknown) =>
+  fs.writeFileSync(passwordFile(), typeof body === 'string' ? body : JSON.stringify(body))
 
 beforeAll(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-auth-'))
+  vi.stubEnv('CLAWD_MONITOR_DATA_DIR', dataDir)
   vi.stubEnv('JWT_SECRET', JWT_SECRET)
   vi.resetModules()
   const mod = await import('@/lib/auth')
@@ -47,11 +60,17 @@ beforeAll(async () => {
   verifyToken = mod.verifyToken
   extractToken = mod.extractToken
   isAuthenticated = mod.isAuthenticated
+  decodeSessionToken = mod.decodeSessionToken
+})
+
+afterEach(() => {
+  fs.rmSync(passwordFile(), { force: true })
 })
 
 afterAll(() => {
   vi.unstubAllEnvs()
   vi.resetModules()
+  fs.rmSync(dataDir, { recursive: true, force: true })
 })
 
 // ── generateToken / verifyToken ───────────────────────────────────────────────
@@ -159,6 +178,155 @@ describe('isAuthenticated', () => {
   })
 })
 
+// ── session epoch ─────────────────────────────────────────────────────────────
+//
+// A token carries the epoch it was minted under and is accepted only while it
+// equals the epoch stored in password.json (absent file or key means 0). One
+// case per input; the store is read on every call.
+
+describe('session epoch', () => {
+  const sign = (claims: Record<string, unknown>, secret = JWT_SECRET) =>
+    jwt.sign({ sub: 'admin', ...claims }, secret, { expiresIn: '1h' })
+  const bearer = (token: string) => mockReq({ authHeader: `Bearer ${token}` })
+
+  it('accepts a token with the current epoch', () => {
+    writePasswordFile({ epoch: 2 })
+    const token = sign({ epoch: 2 })
+    expect(verifyToken(token)?.epoch).toBe(2)
+    expect(isAuthenticated(bearer(token))).toBe(true)
+  })
+
+  it('refuses a token with an older epoch', () => {
+    writePasswordFile({ epoch: 3 })
+    const token = sign({ epoch: 2 })
+    expect(verifyToken(token)).toBeNull()
+    expect(isAuthenticated(bearer(token))).toBe(false)
+  })
+
+  it('refuses a token with a newer epoch than the stored one (equality, not ordering)', () => {
+    writePasswordFile({ epoch: 3 })
+    expect(verifyToken(sign({ epoch: 4 }))).toBeNull()
+  })
+
+  it('refuses a token minted before the epoch was raised, accepts one minted after', () => {
+    writePasswordFile({ hash: 'h', epoch: 0 })
+    const before = generateToken({ sub: 'admin' })
+    expect(verifyToken(before)).not.toBeNull()
+    writePasswordFile({ hash: 'h', epoch: 1 })
+    expect(verifyToken(before)).toBeNull()
+    const after = generateToken({ sub: 'admin' })
+    expect(verifyToken(after)?.epoch).toBe(1)
+  })
+
+  it('refuses a token without the epoch claim, although it is signed with the right secret', () => {
+    const token = sign({})
+    expect(verifyToken(token)).toBeNull()
+    expect(decodeSessionToken(token)).toBeNull()
+    expect(isAuthenticated(bearer(token))).toBe(false)
+  })
+
+  it.each([
+    ['a string', '0'],
+    ['a float', 0.5],
+    ['negative', -1],
+    ['null', null],
+    ['a boolean', true],
+    ['an object', {}],
+    ['beyond the safe integers', 1e300],
+  ])('refuses a token whose epoch claim is %s', (_name, claim) => {
+    // the stored epoch is 0, so only the type of the claim can be what refuses it
+    const token = sign({ epoch: claim })
+    expect(verifyToken(token)).toBeNull()
+    expect(decodeSessionToken(token)).toBeNull()
+  })
+
+  it('refuses an expired token that carries the right epoch', () => {
+    const token = jwt.sign({ sub: 'admin', epoch: 0, exp: Math.floor(Date.now() / 1000) - 60 }, JWT_SECRET)
+    expect(verifyToken(token)).toBeNull()
+    expect(isAuthenticated(bearer(token))).toBe(false)
+  })
+
+  it('refuses a token with the right epoch and a tampered signature', () => {
+    const parts = sign({ epoch: 0 }).split('.')
+    parts[2] = parts[2].slice(0, -1) + (parts[2].endsWith('A') ? 'B' : 'A')
+    expect(verifyToken(parts.join('.'))).toBeNull()
+  })
+
+  it('refuses a token with the right epoch that is signed with another secret', () => {
+    expect(verifyToken(sign({ epoch: 0 }, 'some-other-secret'))).toBeNull()
+  })
+
+  it('takes no password.json as epoch 0: a fresh token is accepted', () => {
+    expect(fs.existsSync(passwordFile())).toBe(false)
+    const token = generateToken({ sub: 'admin' })
+    expect(jwt.decode(token)).toMatchObject({ epoch: 0 })
+    expect(verifyToken(token)).not.toBeNull()
+  })
+
+  it('takes a password.json without epoch as epoch 0', () => {
+    writePasswordFile({ hash: 'h' })
+    const token = generateToken({ sub: 'admin' })
+    expect(jwt.decode(token)).toMatchObject({ epoch: 0 })
+    expect(verifyToken(token)).not.toBeNull()
+    expect(verifyToken(sign({ epoch: 1 }))).toBeNull()
+  })
+
+  it('reads the store on every call: an edited file is seen at once', () => {
+    const token = sign({ epoch: 0 })
+    expect(verifyToken(token)).not.toBeNull()
+    writePasswordFile({ epoch: 1 })
+    expect(verifyToken(token)).toBeNull()
+    fs.rmSync(passwordFile())
+    expect(verifyToken(token)).not.toBeNull()
+  })
+
+  it('decodeSessionToken does not look at the store', () => {
+    writePasswordFile({ epoch: 9 })
+    expect(decodeSessionToken(sign({ epoch: 0 }))?.epoch).toBe(0)
+    writePasswordFile('{ not json')
+    expect(decodeSessionToken(sign({ epoch: 0 }))?.epoch).toBe(0)
+  })
+
+  it('mints with an explicit epoch when one is given, without reading the store', () => {
+    writePasswordFile('{ not json')
+    expect(jwt.decode(generateToken({ sub: 'admin' }, 7))).toMatchObject({ epoch: 7 })
+  })
+
+  it('does not mint without an explicit epoch when the store is unusable (the error is not hidden)', () => {
+    writePasswordFile('{ not json')
+    expect(() => generateToken({ sub: 'admin' })).toThrow(/password\.json/)
+  })
+
+  describe('an unusable password.json refuses every token and does not throw', () => {
+    it.each([
+      ['bad JSON', '{ not json', [0]],
+      ['a string epoch', '{"epoch":"1"}', [0, 1]],
+      ['a negative epoch', '{"epoch":-1}', [0]],
+      ['a float epoch', '{"epoch":1.5}', [0, 1]],
+      ['a null epoch', '{"epoch":null}', [0]],
+      ['an empty hash', '{"hash":"","epoch":0}', [0]],
+      ['a JSON array', '[]', [0]],
+    ])('%s', (_name, body, epochs) => {
+      writePasswordFile(body)
+      for (const epoch of epochs) {
+        const token = sign({ epoch })
+        expect(() => verifyToken(token)).not.toThrow()
+        expect(verifyToken(token)).toBeNull()
+        expect(() => isAuthenticated(bearer(token))).not.toThrow()
+        expect(isAuthenticated(bearer(token))).toBe(false)
+      }
+    })
+
+    it('accepts the same token again once the file is repaired', () => {
+      const token = sign({ epoch: 0 })
+      writePasswordFile('{ not json')
+      expect(verifyToken(token)).toBeNull()
+      writePasswordFile({ epoch: 0 })
+      expect(verifyToken(token)).not.toBeNull()
+    })
+  })
+})
+
 // ── getJwtSecret – production guard (the JWT_SECRET rule of auth.ts) ─────────
 //
 // In production getJwtSecret uses jwtSecretProblem(): absent, empty,
@@ -174,6 +342,7 @@ describe('getJwtSecret – production: the JWT_SECRET rule, input by input', () 
   async function loadProduction(jwtSecret: string | undefined) {
     vi.stubEnv('NODE_ENV', 'production')
     vi.stubEnv('JWT_SECRET', jwtSecret)
+    vi.stubEnv('CLAWD_MONITOR_DATA_DIR', dataDir)
     vi.resetModules()
     const mod = await import('@/lib/auth')
     return mod.generateToken as (payload: { sub: string }) => string
@@ -227,6 +396,7 @@ describe('getJwtSecret – development: accepts everything, warns when below the
   async function loadDev(jwtSecret: string | undefined) {
     vi.stubEnv('NODE_ENV', 'development')
     vi.stubEnv('JWT_SECRET', jwtSecret)
+    vi.stubEnv('CLAWD_MONITOR_DATA_DIR', dataDir)
     vi.resetModules()
     const mod = await import('@/lib/auth')
     return {
