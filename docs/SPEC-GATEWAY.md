@@ -82,7 +82,7 @@ class AgentRegistry {
 
   register(ws, meta): void
   update(agentId, snapshot): void
-  disconnect(agentId): void
+  disconnect(agentId, ws): void
   getAll(): AgentEntry[]
   getAgent(agentId): AgentEntry | null
   cleanup(): void         // remove entries older than TTL

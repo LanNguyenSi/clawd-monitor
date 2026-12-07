@@ -120,10 +120,10 @@ class AgentRegistry {
     return true
   }
 
-  disconnect(agentId: string, ws?: WebSocket) {
+  disconnect(agentId: string, ws: WebSocket) {
     const entry = this.agents.get(agentId)
     if (!entry) return
-    if (ws && entry.ws !== ws) return
+    if (entry.ws !== ws) return
     entry.online = false
   }
 
