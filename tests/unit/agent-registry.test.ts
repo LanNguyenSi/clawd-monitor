@@ -245,16 +245,17 @@ describe('disconnect', () => {
     expect(registry.agents.get('agent-stale')!.online).toBe(true)
   })
 
-  it('marks the agent offline when no ws argument is provided', () => {
+  it('requires the closing socket at compile time', () => {
     const ws = makeMockWs()
     registry.register(ws, makeMeta('agent-no-ws'))
+    // @ts-expect-error ws is required: a caller that is not the current socket cannot disconnect
     registry.disconnect('agent-no-ws')
 
-    expect(registry.agents.get('agent-no-ws')!.online).toBe(false)
+    expect(registry.agents.get('agent-no-ws')!.online).toBe(true)
   })
 
   it('is a no-op for an unknown agentId', () => {
-    expect(() => registry.disconnect('nobody')).not.toThrow()
+    expect(() => registry.disconnect('nobody', makeMockWs())).not.toThrow()
   })
 })
 
@@ -458,8 +459,9 @@ describe('registry.remove', () => {
   beforeEach(() => { registry.agents.clear() })
 
   it('removes an offline agent', () => {
-    registry.register(makeMockWs(), makeMeta('rm-off'))
-    registry.disconnect('rm-off')
+    const ws = makeMockWs()
+    registry.register(ws, makeMeta('rm-off'))
+    registry.disconnect('rm-off', ws)
     expect(registry.remove('rm-off')).toBe('removed')
     expect(registry.getAgent('rm-off')).toBeNull()
   })

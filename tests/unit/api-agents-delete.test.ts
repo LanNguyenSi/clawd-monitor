@@ -21,9 +21,9 @@ function call(agentId: string) {
 }
 
 function register(agentId: string) {
-  registry.register({ send: vi.fn(), close: vi.fn() } as unknown as WebSocket, {
-    agentId, name: agentId, version: '1', token: 't',
-  })
+  const ws = { send: vi.fn(), close: vi.fn() } as unknown as WebSocket
+  registry.register(ws, { agentId, name: agentId, version: '1', token: 't' })
+  return ws
 }
 
 describe('DELETE /api/agents/[agentId]', () => {
@@ -34,15 +34,15 @@ describe('DELETE /api/agents/[agentId]', () => {
 
   it('returns 401 without auth and keeps the agent', async () => {
     authMock.mockReturnValue(false)
-    register('a1')
-    registry.disconnect('a1')
+    const ws = register('a1')
+    registry.disconnect('a1', ws)
     expect((await call('a1')).status).toBe(401)
     expect(registry.getAgent('a1')).not.toBeNull()
   })
 
   it('removes an offline agent for good (200, gone from getAll)', async () => {
-    register('a1')
-    registry.disconnect('a1')
+    const ws = register('a1')
+    registry.disconnect('a1', ws)
     const res = await call('a1')
     expect(res.status).toBe(200)
     expect(registry.getAll().map((a) => a.agentId)).not.toContain('a1')
