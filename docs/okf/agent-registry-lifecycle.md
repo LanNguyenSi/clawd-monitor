@@ -1,9 +1,9 @@
 ---
 type: invariant
 title: Agent registry lifecycle, from WebSocket handshake to TTL eviction
-description: How a clawd-monitor-agent connection becomes an AgentRegistry entry (auth message first, static then persisted token check, newest connection wins), when an entry goes offline (only via its current socket), when it is evicted (lazily, only inside getAll), and what token revocation does and does not affect.
+description: How a clawd-monitor-agent connection becomes an AgentRegistry entry (auth message first, static then persisted token check, newest connection wins), when an entry goes offline (only via its current socket), when it is evicted (by `cleanup()`, run from getAll, from the health route and from register at the entry cap), and what token revocation does and does not affect.
 tags: [agents, websocket, registry, tokens, ttl]
-timestamp: 2026-12-07T10:57:28Z
+timestamp: 2026-12-12T14:10:39Z
 sources:
   - server.ts
   - src/lib/ws-upgrade.ts
@@ -37,7 +37,8 @@ single one of those files states.
 - An agent entry is created or replaced only by a successful `auth` message
   on `/api/agents/ws`; it is written to, and marked offline, only by the
   socket that currently owns it; it is removed only by `AgentRegistry.cleanup()`,
-  which runs only inside `getAll()`, and only for an entry that is offline
+  which runs inside `getAll()`, on every `GET /api/health` and in `register()`
+  at the entry cap, and only for an entry that is offline
   and whose last snapshot is older than `AGENT_TTL_MS`, or by
   `DELETE /api/agents/<id>` for an offline entry.
 
@@ -255,12 +256,15 @@ Eviction is lazy. `cleanup()` deletes an entry when it is offline and
 with `AGENT_TTL_MS` defaulting to 300000 ms
 (`src/lib/agent-registry.ts:22#"AGENT_TTL_MS"`); a value that is not a plain
 positive integer falls back to that default with one `console.warn`
-(`src/lib/agent-registry.ts:24#"export function parseAgentTtlMs"`). Only `getAll()` calls it
-(`src/lib/agent-registry.ts:130-132#"this.cleanup()"`), and only two routes
-call `getAll()`: `GET /api/agents/list`
-(`src/app/api/agents/list/route.ts:11#"registry.getAll()"`) and the
-unauthenticated `GET /api/health`
-(`src/app/api/health/route.ts:7#"registry.getAll()"`). Consequences:
+(`src/lib/agent-registry.ts:24#"export function parseAgentTtlMs"`). `getAll()`
+calls it (`src/lib/agent-registry.ts:130-132#"this.cleanup()"`) and
+`register()` calls it once when the entry cap is hit
+(`src/lib/agent-registry.ts:74#"this.cleanup()"`). The two routes that
+trigger it are the unauthenticated `GET /api/health`, which calls
+`registry.cleanup()` directly
+(`src/app/api/health/route.ts:10#"registry.cleanup()"`), and
+`GET /api/agents/list`, which reaches it through `getAll()`
+(`src/app/api/agents/list/route.ts:11#"registry.getAll()"`). Consequences:
 
 - Until one of those two routes is requested, an expired entry stays in the
   map, and `getAgent()` (no cleanup) still returns it
@@ -272,7 +276,8 @@ unauthenticated `GET /api/health`
   offline entry
   (`src/app/api/agents/[agentId]/logs/route.ts:18-21#"Agent offline"`).
 - An entry that never received a snapshot has `lastSnapshotAt` `0`, so
-  the first `getAll()` after it goes offline evicts it.
+  the first cleanup (a `getAll()` or the `GET /api/health` route) after it
+  goes offline evicts it.
 
 `DELETE /api/agents/<id>` removes an entry now, without waiting for the
 TTL: the `AgentSwitcher` remove button, shown for offline agents only,

@@ -141,7 +141,9 @@ address, 5 attempts per 15 minutes in memory (see
 - `POST /api/auth` (login), `GET /api/auth` (session check) and
   `DELETE /api/auth` (logout: clears the cookie, and with a valid session
   also ends every session).
-- `GET /api/health`: process uptime and the total and online agent counts.
+- `GET /api/health`: `{"status":"ok"}` and nothing else (the call also runs the
+  eviction of expired offline agents from the registry, its only background
+  trigger).
 - `/api/agents/ws`: requires an agent token instead of the admin JWT.
 
 All other API routes require the admin JWT.
@@ -189,7 +191,7 @@ clawd-monitor/
 │   │   │   ├── agents/[agentId]/logs/route.ts          → SSE: agent logs (JWT)
 │   │   │   ├── agents/[agentId]/route.ts               → DELETE remove an offline agent (JWT)
 │   │   │   ├── containers/route.ts                     → GET Docker container list
-│   │   │   ├── health/route.ts                         → GET server + registry health
+│   │   │   ├── health/route.ts                         → GET {"status":"ok"} only, runs the registry eviction
 │   │   │   ├── settings/tokens/route.ts                → GET/POST agent tokens
 │   │   │   ├── settings/tokens/[id]/route.ts           → DELETE/PATCH agent token by id
 │   │   │   ├── proxy/[...path]/route.ts                → GET/POST/PUT/DELETE/PATCH generic proxy to Gateway
