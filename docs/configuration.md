@@ -396,7 +396,8 @@ Both compose files give the `app` service the same three settings.
 the Dockerfile and pinned by both compose files). The check passes on a 2xx answer and fails on any other
 status, a refused connection, or no answer within 4 s (the fetch aborts itself
 before Docker's 5 s timeout). `GET /api/health` needs no login and returns
-`{"status":"ok","uptime":...,"agents":{...}}`. The check uses `node` because the
+`{"status":"ok"}` and nothing else (the call also runs the eviction of expired
+offline agents from the registry, its only background trigger). The check uses `node` because the
 image always has it; it does not depend on `curl` being in the image. Three
 failed checks in a row mark the container `unhealthy`; failures during the 20 s
 `start_period` do not count. A cold start measured 0.3 to 0.8 s from container
@@ -577,7 +578,7 @@ health check fails, agent-relay resets the checkout to the previous commit,
 rebuilds and restarts the stack with `docker-compose.traefik.yml`, and checks
 the restored stack again. The health check requests `/api/health` from inside
 the running container and needs a 2xx answer. That route needs no session and
-answers `{"status":"ok",...}` directly (see
+answers `{"status":"ok"}` directly (see
 "Container health, memory limit and logs"), which is why the probe does not use
 `/`: the root page redirects an unauthenticated request to `/login`, so a probe
 on `/` sees a redirect instead of the app and a healthy release looks broken,

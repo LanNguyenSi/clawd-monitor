@@ -255,12 +255,15 @@ Eviction is lazy. `cleanup()` deletes an entry when it is offline and
 with `AGENT_TTL_MS` defaulting to 300000 ms
 (`src/lib/agent-registry.ts:22#"AGENT_TTL_MS"`); a value that is not a plain
 positive integer falls back to that default with one `console.warn`
-(`src/lib/agent-registry.ts:24#"export function parseAgentTtlMs"`). Only `getAll()` calls it
-(`src/lib/agent-registry.ts:130-132#"this.cleanup()"`), and only two routes
-call `getAll()`: `GET /api/agents/list`
-(`src/app/api/agents/list/route.ts:11#"registry.getAll()"`) and the
-unauthenticated `GET /api/health`
-(`src/app/api/health/route.ts:7#"registry.getAll()"`). Consequences:
+(`src/lib/agent-registry.ts:24#"export function parseAgentTtlMs"`). `getAll()`
+calls it (`src/lib/agent-registry.ts:130-132#"this.cleanup()"`) and
+`register()` calls it once when the entry cap is hit
+(`src/lib/agent-registry.ts:74#"this.cleanup()"`). The two routes that
+trigger it are the unauthenticated `GET /api/health`, which calls
+`registry.cleanup()` directly
+(`src/app/api/health/route.ts:10#"registry.cleanup()"`), and
+`GET /api/agents/list`, which reaches it through `getAll()`
+(`src/app/api/agents/list/route.ts:11#"registry.getAll()"`). Consequences:
 
 - Until one of those two routes is requested, an expired entry stays in the
   map, and `getAgent()` (no cleanup) still returns it
@@ -272,7 +275,8 @@ unauthenticated `GET /api/health`
   offline entry
   (`src/app/api/agents/[agentId]/logs/route.ts:18-21#"Agent offline"`).
 - An entry that never received a snapshot has `lastSnapshotAt` `0`, so
-  the first `getAll()` after it goes offline evicts it.
+  the first cleanup (a `getAll()` or the `GET /api/health` route) after it
+  goes offline evicts it.
 
 `DELETE /api/agents/<id>` removes an entry now, without waiting for the
 TTL: the `AgentSwitcher` remove button, shown for offline agents only,

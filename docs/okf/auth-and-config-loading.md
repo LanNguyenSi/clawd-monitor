@@ -337,8 +337,9 @@ which wins over `.env` and `.env.runtime`.
 
 `src/middleware.ts` only sets the per-request Content-Security-Policy and
 nonce and does no authentication. Every API route handler gates on
-`isAuthenticated()` itself, except `GET /api/health`, which returns agent
-counts without a session (`src/app/api/health/route.ts:6-7#"registry.getAll()"`),
+`isAuthenticated()` itself, except `GET /api/health`, which answers only
+`{"status":"ok"}` without a session and runs the registry eviction
+(`src/app/api/health/route.ts:10#"registry.cleanup()"`),
 and the `/api/auth` handlers: `GET` only reports whether the request is
 authenticated (`src/app/api/auth/route.ts:10-11#"isAuthenticated(req)"`),
 `POST` logs in
