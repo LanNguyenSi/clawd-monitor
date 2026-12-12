@@ -3,7 +3,7 @@ type: invariant
 title: Agent registry lifecycle, from WebSocket handshake to TTL eviction
 description: How a clawd-monitor-agent connection becomes an AgentRegistry entry (auth message first, static then persisted token check, newest connection wins), when an entry goes offline (only via its current socket), when it is evicted (by `cleanup()`, run from getAll, from the health route and from register at the entry cap), and what token revocation does and does not affect.
 tags: [agents, websocket, registry, tokens, ttl]
-timestamp: 2026-12-07T10:57:28Z
+timestamp: 2026-12-12T14:10:39Z
 sources:
   - server.ts
   - src/lib/ws-upgrade.ts
