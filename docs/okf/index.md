@@ -23,8 +23,8 @@ the root `README.md`; these docs point to them instead of duplicating them.
 
 - [Agent registry lifecycle](agent-registry-lifecycle.md), the WebSocket
   handshake order, persisted tokens bound to an `agentId` on first use, newest connection wins,
-  offline marking by the current socket only, lazy TTL eviction inside
-  `getAll()`, and token revocation affecting new connections only.
+  offline marking by the current socket only, TTL eviction through
+  `cleanup()` (from `getAll()`, the health route and the entry cap), and token revocation affecting new connections only.
 
 ## Maintenance
 

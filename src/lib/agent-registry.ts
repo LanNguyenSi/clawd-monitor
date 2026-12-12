@@ -70,7 +70,7 @@ class AgentRegistry {
   register(ws: WebSocket, meta: { agentId: string; name: string; version: string; token: string; gatewayUrl?: string; gatewayToken?: string }): boolean {
     const existing = this.agents.get(meta.agentId)
     if (!existing && this.agents.size >= AGENT_REGISTRY_MAX_ENTRIES) {
-      // Expired offline entries are otherwise evicted only by getAll().
+      // Expired offline entries are otherwise evicted by getAll() and GET /api/health.
       this.cleanup()
       if (this.agents.size >= AGENT_REGISTRY_MAX_ENTRIES) return false
     }

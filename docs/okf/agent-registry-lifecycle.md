@@ -1,7 +1,7 @@
 ---
 type: invariant
 title: Agent registry lifecycle, from WebSocket handshake to TTL eviction
-description: How a clawd-monitor-agent connection becomes an AgentRegistry entry (auth message first, static then persisted token check, newest connection wins), when an entry goes offline (only via its current socket), when it is evicted (lazily, only inside getAll), and what token revocation does and does not affect.
+description: How a clawd-monitor-agent connection becomes an AgentRegistry entry (auth message first, static then persisted token check, newest connection wins), when an entry goes offline (only via its current socket), when it is evicted (by `cleanup()`, run from getAll, from the health route and from register at the entry cap), and what token revocation does and does not affect.
 tags: [agents, websocket, registry, tokens, ttl]
 timestamp: 2026-12-07T10:57:28Z
 sources:
@@ -37,7 +37,8 @@ single one of those files states.
 - An agent entry is created or replaced only by a successful `auth` message
   on `/api/agents/ws`; it is written to, and marked offline, only by the
   socket that currently owns it; it is removed only by `AgentRegistry.cleanup()`,
-  which runs only inside `getAll()`, and only for an entry that is offline
+  which runs inside `getAll()`, on every `GET /api/health` and in `register()`
+  at the entry cap, and only for an entry that is offline
   and whose last snapshot is older than `AGENT_TTL_MS`, or by
   `DELETE /api/agents/<id>` for an offline entry.
 
