@@ -13,6 +13,11 @@
 # there. The -p below matches the file's own name. On
 # the server always pass `-f docker-compose.traefik.yml`: a bare command there
 # now manages the plain HTTP stack, not production.
+# docker-compose.yml declares the data volume clawd_monitor_data as
+# external: true, so on a machine that has never run this stack `make
+# docker-up` fails until the volume exists: create it once with
+# `docker volume create clawd_monitor_data` (README.md quick start,
+# docs/development.md "Make targets").
 COMPOSE_LOCAL := docker compose -p clawd-monitor-local -f docker-compose.yml
 
 install:
