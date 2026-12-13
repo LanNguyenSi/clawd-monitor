@@ -858,16 +858,20 @@ the `docker compose up` that starts the stack.
   file provider (the `tls.options.nohttp2` snippet in the README quick start,
   next to the other prerequisites: the external `traefik` network and the
   `websecure` entrypoint). If the resolver or the options set is missing, the
-  router for `clawd-monitor` is not built, and requests for the host get
-  Traefik's fallback 404 even though the container is healthy: nothing on the
-  app side reports a problem, the labels are on the container, the healthcheck
-  passes and the deploy stays green. This is a different 404 from
+  router for `clawd-monitor` can end up not serving the host, and requests
+  then get Traefik's fallback 404 even though the container is healthy:
+  nothing on the app side reports a problem, the labels are on the container,
+  the healthcheck passes and the deploy stays green. How Traefik handles an
+  unknown resolver or options set (drop the router, or keep it and log an
+  error) depends on its version; this repository does not pin it, so check
+  the behaviour against the Traefik version on the server. This is a different 404 from
   "Traefik stops routing to it" under "Container health, memory limit and
   logs" (there the container is not `healthy` and the router is filtered);
   tell the two apart from `docker ps` health first. For this one, look in the
   Traefik log (`docker logs <your-traefik-container>`) for the router name
   `clawd-monitor` and for the two names `letsencrypt` and `nohttp2`, and
-  check Traefik's configuration (dashboard HTTP section, or its static and
+  check Traefik's configuration (dashboard HTTP section where the dashboard is
+  enabled, or its static and
   dynamic config files) for the resolver and the options set. Which exact
   message Traefik writes for an unresolved resolver or options set is a
   Traefik-version detail this repository does not pin: treat it as something
