@@ -53,6 +53,12 @@ make docker-down   # Stop that stack
 make clean         # Remove node_modules, dist and .next
 ```
 
+`docker-compose.yml` declares its data volume `clawd_monitor_data` with
+`external: true`, so on a machine that has never run the stack `make docker-up`
+fails until the volume exists: create it once with
+`docker volume create clawd_monitor_data` (README quick start). The target
+itself creates nothing and does not change that.
+
 A stack started earlier with a bare `docker compose up -d` (before
 `docker-compose.yml` carried `name: clawd-monitor-local`) runs under the
 directory's project name `clawd-monitor`; stop it once with

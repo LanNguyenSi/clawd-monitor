@@ -847,3 +847,31 @@ the `docker compose up` that starts the stack.
   volume of an existing deployment points the container at an empty volume,
   so it needs a data migration (copy the contents of the old volume into the
   new one) planned first.
+- **Container healthy, domain answers 404.** The app is up and `docker ps`
+  shows it `(healthy)`, the deploy went through green, yet the domain answers
+  with Traefik's 404. Check the two TLS labels of the router in
+  `docker-compose.traefik.yml`
+  (`traefik.http.routers.clawd-monitor.tls.certresolver=letsencrypt` and
+  `traefik.http.routers.clawd-monitor.tls.options=nohttp2@file`): both names
+  have to resolve on the Traefik side, `letsencrypt` to a certificate resolver
+  in Traefik's static configuration and `nohttp2` to a TLS options set of its
+  file provider (the `tls.options.nohttp2` snippet in the README quick start,
+  next to the other prerequisites: the external `traefik` network and the
+  `websecure` entrypoint). If the resolver or the options set is missing, the
+  router for `clawd-monitor` is not built, and requests for the host get
+  Traefik's fallback 404 even though the container is healthy: nothing on the
+  app side reports a problem, the labels are on the container, the healthcheck
+  passes and the deploy stays green. This is a different 404 from
+  "Traefik stops routing to it" under "Container health, memory limit and
+  logs" (there the container is not `healthy` and the router is filtered);
+  tell the two apart from `docker ps` health first. For this one, look in the
+  Traefik log (`docker logs <your-traefik-container>`) for the router name
+  `clawd-monitor` and for the two names `letsencrypt` and `nohttp2`, and
+  check Traefik's configuration (dashboard HTTP section, or its static and
+  dynamic config files) for the resolver and the options set. Which exact
+  message Traefik writes for an unresolved resolver or options set is a
+  Traefik-version detail this repository does not pin: treat it as something
+  to look for, not as a quoted log line, and check it against the Traefik
+  version on the server. The fix is on the Traefik side: add the missing
+  `letsencrypt` resolver or the `nohttp2` TLS options snippet from the README
+  quick start, then reload Traefik; no change to the app or its labels.
