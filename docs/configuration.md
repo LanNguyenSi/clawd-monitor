@@ -17,6 +17,7 @@ ALLOWED_GATEWAY_HOSTS=      # SSRF allowlist for gateway URLs that are not the o
 CLAWD_DIR=/root/.openclaw/workspace  # path as seen by the server process, not mounted by the shipped Docker compose files (see "CLAWD_DIR under Docker"); server-local OpenClaw workspace: Memory Viewer fallback (MEMORY.md / CURRENT.md / memory/*.md) and Alert History source (memory/smart-alert-state.json); code default when unset is /root/clawd
 CLAWD_MONITOR_DATA_DIR=/data   # persistent storage for tokens + password hash
 DOMAIN=monitor.yourdomain.com  # read by docker-compose.traefik.yml only, not by the server; the traefik stack refuses to start without it
+DOCKER_GID=988              # read by docker-compose.traefik.yml only, not by the server: numeric group id of the host's docker socket for the docker log source (default 988), see "Docker socket access"
 GITHUB_TOKEN=               # GitHub API token for the GitHub PRs widget (read-only; repo/PR and checks read scope)
 GITHUB_REPOS=owner/repo,owner/other  # repositories the GitHub PRs widget lists; empty means the widget shows a hint
 SERVICE_HEALTH_URLS=api=https://api.example.com/health,https://example.com  # Service Health widget targets, comma-separated `[name=]url`; empty means no checks
@@ -389,7 +390,8 @@ Limits you should know about:
 
 ## Container health, memory limit and logs
 
-Both compose files give the `app` service the same three settings.
+Both compose files give the `app` service the same settings: healthcheck,
+memory limit, CPU limit and logs.
 
 **Healthcheck.** Every 30 s Docker runs a `node -e` fetch of
 `http://127.0.0.1:$PORT/api/health` inside the container (`PORT` is 3000 from
