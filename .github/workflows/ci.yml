@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
 
       - name: Guard against next/font/google
         run: |
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
 
       - uses: actions/setup-node@v5
         with:
@@ -79,7 +79,7 @@ jobs:
     # every deploy on the server, so it fails CI first.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -103,7 +103,7 @@ jobs:
     env:
       IMAGE: clawd-monitor-ci:${{ github.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - name: Build image
         run: docker build --pull -t "$IMAGE" .
       - name: Smoke test runner stage
