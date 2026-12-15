@@ -37,14 +37,19 @@ function runFresh(lines: string[], extraEnv: Record<string, string | undefined> 
 
 const bootstrap = JSON.stringify(path.join(repo, 'src/lib/env-bootstrap.ts'))
 
+// Each tsx child gets 60 s from execFileSync, so a test is given one such budget
+// per child it starts. Vitest's 5 s default is shorter than a cold tsx start on a
+// loaded machine, and killing the test first reports a timeout instead of the run.
+const CHILD_TIMEOUT = 60_000
+
 describe('env bootstrap', () => {
-  it('loads values from .env.local into process.env', () => {
+  it('loads values from .env.local into process.env', { timeout: CHILD_TIMEOUT }, () => {
     fs.writeFileSync(path.join(dir, '.env.local'), 'CM_TEST_ONLY_IN_FILE=from-file\n')
     const out = runFresh([`import ${bootstrap}`, 'console.log(process.env.CM_TEST_ONLY_IN_FILE)'])
     expect(out).toBe('from-file')
   })
 
-  it('still loads files when the parent process already ran @next/env (__NEXT_PROCESSED_ENV inherited)', () => {
+  it('still loads files when the parent process already ran @next/env (__NEXT_PROCESSED_ENV inherited)', { timeout: CHILD_TIMEOUT * 2 }, () => {
     fs.writeFileSync(path.join(dir, '.env.local'), 'CM_TEST_ONLY_IN_FILE=from-file\n')
     const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development', __NEXT_PROCESSED_ENV: 'true' }
     const script = path.join(dir, 'probe.ts')
@@ -60,7 +65,7 @@ describe('env bootstrap', () => {
     }
   })
 
-  it('does not override a value already in the process environment', () => {
+  it('does not override a value already in the process environment', { timeout: CHILD_TIMEOUT }, () => {
     fs.writeFileSync(path.join(dir, '.env.local'), 'CM_TEST_IN_BOTH=from-file\n')
     const out = runFresh([`import ${bootstrap}`, 'console.log(process.env.CM_TEST_IN_BOTH)'], { CM_TEST_IN_BOTH: 'from-process' })
     expect(out).toBe('from-process')
@@ -74,7 +79,7 @@ describe('server start order', () => {
     expect(imports[0]).toBe("import './src/lib/env-bootstrap.js'")
   })
 
-  it('a CLAWD_MONITOR_DATA_DIR set only in .env.local reaches data-store and the ws handler graph', () => {
+  it('a CLAWD_MONITOR_DATA_DIR set only in .env.local reaches data-store and the ws handler graph', { timeout: CHILD_TIMEOUT }, () => {
     const dataDir = path.join(dir, 'data')
     fs.writeFileSync(path.join(dir, '.env.local'), `CLAWD_MONITOR_DATA_DIR=${dataDir}\nAGENT_TOKENS=static-from-file\n`)
     // Same import order as server.ts: bootstrap first, then the handler graph.
@@ -119,7 +124,7 @@ describe('NODE_ENV default for npm start', () => {
     expect(run({ npm_lifecycle_event: 'dev' })).toBeUndefined()
   })
 
-  it('importing the bootstrap under npm start sets production, so .env.production loads and dev does not', () => {
+  it('importing the bootstrap under npm start sets production, so .env.production loads and dev does not', { timeout: CHILD_TIMEOUT * 3 }, () => {
     fs.writeFileSync(path.join(dir, '.env.production'), 'CM_TEST_MODE_FILE=production-file\n')
     fs.writeFileSync(path.join(dir, '.env.development'), 'CM_TEST_MODE_FILE=development-file\n')
     const lines = [`import ${bootstrap}`, 'console.log(process.env.NODE_ENV + ":" + process.env.CM_TEST_MODE_FILE)']
